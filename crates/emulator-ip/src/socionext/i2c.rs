@@ -21,7 +21,8 @@
 //! FBT for an address byte, TRX while transmitting and LRB for the
 //! acknowledge bit seen on the wire (a target's NACK of an address, or the
 //! master's NACK of a received byte). The interrupt line follows INT and INTE.
-//! Clearing MSS sends a STOP, which takes effect when written.
+//! Clearing MSS sends a STOP, which takes effect when written and cancels an
+//! unfinished byte. A canceled byte never reaches the target or raises INT.
 //!
 //! Targets with outputs of their own (an interrupt line, a conversion clock)
 //! are updated after each completed data byte and after a STOP, at their own
@@ -32,7 +33,7 @@
 //! every data byte; a write or read the target does not model refuses. Slave
 //! mode, the slave address register (`0x0c`), general calls, arbitration loss,
 //! bus errors and clock stretching are not modeled, and the commands that
-//! would need them refuse, as does any command while a byte is in flight.
+//! would need them refuse, as does a new byte command while one is in flight.
 use fujimod_emulator_devices::checkpoint::Checkpoint;
 use fujimod_emulator_devices::parts::i2c::{Bus, TARGET_EVENT};
 use fujimod_emulator_devices::{Cx, Device};
@@ -209,7 +210,7 @@ impl<B: Bus> Controller<B> {
                 "I2C control {value:#04x} sets status or general-call bits"
             ));
         }
-        if self.state.pending.is_some() {
+        if self.state.pending.is_some() && value & BCR_MSS != 0 {
             return Err("I2C control written while a byte is in flight".into());
         }
         let completed = self.state.int;
@@ -220,6 +221,8 @@ impl<B: Bus> Controller<B> {
             }
             s.bcr = value;
             s.int = false;
+            s.pending = None;
+            s.staged = false;
             if s.phase != Phase::Idle {
                 s.phase = Phase::Idle;
                 s.bsr = 0;
