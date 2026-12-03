@@ -284,9 +284,9 @@ class Board:
         data_cache_checked: Sequence[Mapping[str, int]] = (),
         camera_settings: Mapping[str, str] | None = None,
         flash_seeds: Sequence[tuple[int, str | PathLike[str]]] = (),
-        execution_policy: Literal["exact", "interactive"] | None = None,
         engine: str | None = None,
         cpu_backend: Literal["unicorn", "dynarmic"] | None = None,
+        execution_policy: ExecutionPolicy | None = None,
         manifest: str | PathLike[str] | None = None,
         application_plan: str | PathLike[str] | None = None,
         discovery: bool = False,
@@ -309,6 +309,8 @@ class Board:
         slot 2 of an XP5 loader start on a body with two slots.
         ``scene`` loads the selected board's scene document.
         ``cpu_backend`` overrides the selected Cortex-A7 or Cortex-R5F engine.
+        ``execution_policy`` selects ``exact`` or ``interactive`` when constructing
+        an XP5 board. If omitted, the XP5 board starts with the exact policy.
         ``nand`` and
         ``settings`` supply optional persistent storage inputs. No file path
         is inferred from the selected configuration.
@@ -456,9 +458,9 @@ class Board:
             ],
             camera_settings=selected_settings,
             flash_seeds=list(flash_seeds),
-            execution_policy=execution_policy,
             engine=engine,
             cpu_backend=cpu_backend,
+            execution_policy=execution_policy,
             manifest=manifest,
             application_plan=application_plan,
             discovery=discovery,
