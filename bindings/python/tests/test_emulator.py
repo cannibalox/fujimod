@@ -218,9 +218,11 @@ def test_board_from_inputs_validates_configuration_and_paths_first() -> None:
 
 
 @pytest.mark.parametrize("cpu_backend", [None, "unicorn", "dynarmic"])
-def test_board_from_inputs_forwards_overlay_ids_and_flash_seeds(
+@pytest.mark.parametrize("execution_policy", [None, "interactive"])
+def test_board_from_inputs_forwards_catalog_boot_options(
     monkeypatch: pytest.MonkeyPatch,
     cpu_backend: Literal["unicorn", "dynarmic"] | None,
+    execution_policy: ExecutionPolicy | None,
 ) -> None:
     calls: list[dict[str, object]] = []
 
@@ -246,6 +248,7 @@ def test_board_from_inputs_forwards_overlay_ids_and_flash_seeds(
         data_cache_checked=[{"address": 0x39_0000, "size": 0x27_0000}],
         execution_policy="interactive",
         cpu_backend=cpu_backend,
+        execution_policy=execution_policy,
     )
     assert calls == [
         {
@@ -272,6 +275,7 @@ def test_board_from_inputs_forwards_overlay_ids_and_flash_seeds(
             "execution_policy": "interactive",
             "engine": None,
             "cpu_backend": cpu_backend,
+            "execution_policy": execution_policy,
             "manifest": None,
             "application_plan": None,
             "discovery": False,

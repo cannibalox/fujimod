@@ -97,15 +97,19 @@ impl Board {
         data_cache_checked: Vec<(u64, u64)>,
         camera_settings: std::collections::BTreeMap<String, String>,
         flash_seeds: Vec<(u64, PathBuf)>,
-        execution_policy: Option<String>,
         engine: Option<String>,
         cpu_backend: Option<String>,
+        execution_policy: Option<&str>,
         manifest: Option<PathBuf>,
         application_plan: Option<PathBuf>,
         discovery: bool,
         quantum: Option<usize>,
         instruction_rate: Option<(u64, u64)>,
     ) -> PyResult<Self> {
+        let execution_policy = execution_policy
+            .map(fujimod_emulator_cpu::ExecutionPolicy::parse)
+            .transpose()
+            .map_err(error)?;
         let opened = boot()?
             .open(Inputs {
                 configuration_id,
@@ -128,9 +132,9 @@ impl Board {
                 data_cache_checked,
                 camera_settings,
                 flash_seeds,
-                execution_policy,
                 engine,
                 cpu_backend,
+                execution_policy,
                 manifest,
                 application_plan,
                 discovery,
