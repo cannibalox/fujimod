@@ -705,6 +705,7 @@ enum CallbackResult {
 }
 
 enum Operation {
+    SetPollLoops(bool),
     SetLoopMode(loops::LoopMode),
     SetLoopWindow(bool),
     SetExclusiveStoreYield(bool),
@@ -786,6 +787,7 @@ enum Operation {
 #[derive(Clone, Copy)]
 #[repr(usize)]
 enum WorkerRpcCounter {
+    SetPollLoops,
     SetLoopMode,
     SetLoopWindow,
     SetExclusiveStoreYield,
@@ -831,6 +833,7 @@ enum WorkerRpcCounter {
 impl WorkerRpcCounter {
     const COUNT: usize = Self::PreciseStorePc as usize + 1;
     const ALL: [Self; Self::COUNT] = [
+        Self::SetPollLoops,
         Self::SetLoopMode,
         Self::SetLoopWindow,
         Self::SetExclusiveStoreYield,
@@ -875,6 +878,7 @@ impl WorkerRpcCounter {
 
     fn name(self) -> &'static str {
         match self {
+            Self::SetPollLoops => "worker_rpc_set_poll_loops",
             Self::SetLoopMode => "worker_rpc_set_loop_mode",
             Self::SetLoopWindow => "worker_rpc_set_loop_window",
             Self::SetExclusiveStoreYield => "worker_rpc_set_exclusive_store_yield",
@@ -922,6 +926,7 @@ impl WorkerRpcCounter {
 impl Operation {
     fn counter(&self) -> Option<WorkerRpcCounter> {
         Some(match self {
+            Self::SetPollLoops(_) => WorkerRpcCounter::SetPollLoops,
             Self::SetLoopMode(_) => WorkerRpcCounter::SetLoopMode,
             Self::SetLoopWindow(_) => WorkerRpcCounter::SetLoopWindow,
             Self::SetExclusiveStoreYield(_) => WorkerRpcCounter::SetExclusiveStoreYield,
@@ -2016,6 +2021,10 @@ fn dispatch(context: &WorkerLoop, engine: &Engine, operation: Operation) -> Resu
     let result = match operation {
         #[cfg(test)]
         Operation::CallbackContexts => Value::U64(context.callback_contexts.borrow().len() as u64),
+        Operation::SetPollLoops(enabled) => {
+            cpu.set_poll_loops(enabled)?;
+            Value::Unit
+        }
         Operation::SetLoopMode(mode) => {
             cpu.set_loop_mode(mode)?;
             Value::Unit
@@ -2881,6 +2890,9 @@ impl CpuWorker {
 }
 
 impl Cpu for CpuWorker {
+    fn set_poll_loops(&self, enabled: bool) -> Result<(), String> {
+        self.unit(Operation::SetPollLoops(enabled))
+    }
     fn set_loop_mode(&self, mode: loops::LoopMode) -> Result<(), String> {
         self.unit(Operation::SetLoopMode(mode))
     }
@@ -4561,7 +4573,7 @@ mod tests {
         }
         unsafe fn unexpected_write(_: u64, _: u32, _: u64, _: *mut c_void) {}
 
-        let run = |isolated, ratio| {
+        let run = |isolated, enabled: Option<bool>, ratio| {
             let cpu = spawn_window_aprofile(
                 0,
                 1 << 20,
@@ -4569,6 +4581,9 @@ mod tests {
                 code::CodeTracker::default(),
             )
             .unwrap();
+            if let Some(enabled) = enabled {
+                cpu.set_poll_loops(enabled).unwrap();
+            }
             cpu.set_execution_policy(ExecutionPolicy::Interactive)
                 .unwrap();
             cpu.map_zeroed(0x1000, 4096, 7).unwrap();
@@ -4650,13 +4665,22 @@ mod tests {
 
         for (denominator, minimum_skipped) in [(1, 500), (3, 100)] {
             let ratio = timeline::Ratio::new(1, denominator).unwrap();
-            let (ordinary, unproved) = run(false, ratio);
-            let (accelerated, proved) = run(true, ratio);
+            let (ordinary, unproved) = run(false, None, ratio);
+            let (accelerated, proved) = run(true, None, ratio);
+            let (disabled, disabled_skips) = run(true, Some(false), ratio);
+            let (enabled, enabled_skips) = run(true, Some(true), ratio);
             assert_eq!(ordinary, accelerated);
+            assert_eq!(ordinary, disabled);
+            assert_eq!(ordinary, enabled);
             assert_eq!(ordinary.1, 1u32.to_le_bytes());
             assert!((DEADLINE..DEADLINE + 5 * denominator).contains(&ordinary.3));
             assert_eq!(unproved, 0);
+            assert_eq!(disabled_skips, 0);
             assert!(proved > minimum_skipped, "skipped {proved} entries");
+            assert!(
+                enabled_skips > minimum_skipped,
+                "skipped {enabled_skips} entries"
+            );
         }
     }
 
