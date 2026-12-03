@@ -290,10 +290,14 @@ def test_board_from_inputs_validates_configuration_and_paths_first() -> None:
 
 @pytest.mark.parametrize("cpu_backend", [None, "unicorn", "dynarmic"])
 @pytest.mark.parametrize("execution_policy", [None, "interactive"])
+@pytest.mark.parametrize(
+    "execution_options", [(None, None), (False, False), (True, True)]
+)
 def test_board_from_inputs_forwards_catalog_boot_options(
     monkeypatch: pytest.MonkeyPatch,
     cpu_backend: Literal["unicorn", "dynarmic"] | None,
     execution_policy: ExecutionPolicy | None,
+    execution_options: tuple[bool | None, bool | None],
 ) -> None:
     calls: list[dict[str, object]] = []
 
@@ -320,6 +324,8 @@ def test_board_from_inputs_forwards_catalog_boot_options(
         execution_policy="interactive",
         cpu_backend=cpu_backend,
         execution_policy=execution_policy,
+        unicorn_workers=execution_options[0],
+        poll_loops=execution_options[1],
     )
     assert calls == [
         {
@@ -347,6 +353,8 @@ def test_board_from_inputs_forwards_catalog_boot_options(
             "engine": None,
             "cpu_backend": cpu_backend,
             "execution_policy": execution_policy,
+            "unicorn_workers": execution_options[0],
+            "poll_loops": execution_options[1],
             "manifest": None,
             "application_plan": None,
             "discovery": False,
