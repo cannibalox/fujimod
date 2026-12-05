@@ -18,6 +18,9 @@ impl Boot for CatalogBoot {
             &inputs.configuration_id,
             &inputs.overlays,
         )?;
+        if inputs.handover && !matches!(resolved.inputs, Some(RunInputs::Xp5(_))) {
+            return Err("handover requires an XP5 run configuration".into());
+        }
         if !inputs.flash_seeds.is_empty() && !matches!(resolved.inputs, Some(RunInputs::Xp5(_))) {
             return Err("flash seeds require an XP5 run configuration".into());
         }
@@ -45,6 +48,23 @@ impl Boot for CatalogBoot {
             && inputs.data_cache_checked.is_empty()
         {
             boot::prefer_dynarmic(&mut resolved)?;
+        }
+        if inputs.handover
+            && !(resolved
+                .configuration
+                .execution
+                .as_ref()
+                .is_some_and(|execution| {
+                    execution.engine == fujimod_catalog_configuration::RunEngine::Hypervisor
+                })
+                && matches!(
+                    resolved.start,
+                    fujimod_catalog_configuration::RunStart::Rom
+                        | fujimod_catalog_configuration::RunStart::SdCard
+                        | fujimod_catalog_configuration::RunStart::Setup
+                ))
+        {
+            return Err("handover requires a Hypervisor ROM, SD-card or setup start".into());
         }
         if let Some((numerator, denominator)) = inputs.instruction_rate {
             let rate = RunInstructionRate {
@@ -145,26 +165,16 @@ impl Boot for CatalogBoot {
                             },
                         )
                     })
-                    .collect(),
-                    scene: inputs.scene,
-                    output: None,
-                    mode,
-                    quantum: inputs.quantum,
-                    execution_policy: execution_policy.unwrap_or_default(),
-                    execution_options: fujimod_emulator::board::factory::ExecutionOptions {
-                        unicorn_workers: inputs.unicorn_workers.unwrap_or(false),
-                        poll_loops: inputs.poll_loops.unwrap_or(true),
-                    },
-                    camera_settings: inputs.camera_settings,
-                    flash_seeds: inputs.flash_seeds,
-                    handover: None,
-                },
-            )?;
+                    .transpose()?;
+                boot::xp5::open_with_handover(resolved, startup, cache.as_ref())?.camera
+            } else {
+                boot::open_xp5(resolved, startup)?
+            };
             // Startup configures the worker topology. Apply the policy to the live board as well.
             camera
                 .session
                 .board
-                .set_execution_policy(execution_policy.unwrap_or_default())?;
+                .set_execution_policy(execution_policy)?;
             let inputs = camera.take_xp5_inputs()?;
             let latest_inputs = camera.take_xp5_latest_inputs();
             let read_limit = camera.read_limit;

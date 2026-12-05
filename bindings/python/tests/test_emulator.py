@@ -360,6 +360,9 @@ def test_board_from_inputs_forwards_catalog_boot_options(
             "discovery": False,
             "quantum": None,
             "instruction_rate": None,
+            "handover": False,
+            "handover_cache": None,
+            "handover_cache_max": None,
         }
     ]
     board.close()
