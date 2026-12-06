@@ -970,6 +970,7 @@ mod tests {
                 power: ("spi".into(), 0),
                 rear_dial: None,
                 front_dial: None,
+                fn_dial: None,
             },
             &Idle {
                 adc: &adc,
