@@ -106,6 +106,7 @@ impl Board {
         handover: bool,
         handover_cache: Option<PathBuf>,
         handover_cache_max: Option<u64>,
+        handover_process_settings: Option<std::collections::BTreeMap<String, Option<String>>>,
         manifest: Option<PathBuf>,
         application_plan: Option<PathBuf>,
         discovery: bool,
@@ -118,6 +119,11 @@ impl Board {
             .map_err(error)?;
         if handover_cache_max.is_some() && handover_cache.is_none() {
             return Err(error("handover_cache_max requires handover_cache".into()));
+        }
+        if handover_process_settings.is_some() && handover_cache.is_none() {
+            return Err(error(
+                "handover_process_settings requires handover_cache".into(),
+            ));
         }
         let handover_cache = match handover_cache {
             Some(directory) => {
@@ -139,6 +145,7 @@ impl Board {
                     directory,
                     max_bytes,
                     native_module,
+                    process_settings: handover_process_settings,
                 })
             }
             None => None,
