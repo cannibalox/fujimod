@@ -137,8 +137,6 @@ pub type UsbClient = std::sync::mpsc::Receiver<(UsbRequest, std::sync::mpsc::Sen
 pub struct Run {
     pub configuration: ResolvedConfiguration,
     pub load_snapshot: Option<PathBuf>,
-    /// Reuse the checkpoint at the end of the EL3 stages when configured.
-    pub handover_cache: Option<super::HandoverCache>,
     pub save_snapshot: Option<PathBuf>,
     /// A complete saved linear flash image, restored before the first instruction.
     pub flash_image: Option<PathBuf>,
@@ -224,7 +222,6 @@ impl Run {
         Self {
             configuration,
             load_snapshot: None,
-            handover_cache: None,
             save_snapshot: None,
             flash_image: None,
             update: update.into(),
@@ -397,7 +394,6 @@ impl RunHost {
         let Run {
             mut configuration,
             load_snapshot,
-            handover_cache,
             save_snapshot,
             flash_image,
             update,

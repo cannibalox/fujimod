@@ -172,7 +172,8 @@ struct RunFlags {
     /// `--handover-cache`: where a Hypervisor start above EL1 saves and reuses the board its
     /// EL3 stages reach on Unicorn. Off when absent.
     handover_cache: Option<String>,
-    /// `--handover-cache-max`: the bound on that directory's saves, in bytes.
+    /// `--handover-cache-max`: per-firmware eviction budget in bytes; retain
+    /// the newest save even when it alone exceeds the budget.
     handover_cache_max: Option<u64>,
     /// `--picture`: the camera's picture, in place of the description's.
     picture: Option<String>,
@@ -1855,6 +1856,7 @@ fn main() -> ExitCode {
 mod tests {
     use super::*;
 
+    #[cfg(unix)]
     #[test]
     fn handover_process_settings_refuse_a_value_that_is_not_unicode() {
         use std::os::unix::ffi::OsStringExt;
