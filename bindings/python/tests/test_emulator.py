@@ -349,7 +349,6 @@ def test_board_from_inputs_forwards_catalog_boot_options(
             "data_cache_checked": [(0x39_0000, 0x60_0000)],
             "camera_settings": {},
             "flash_seeds": [(0x4000, "seed.dat")],
-            "execution_policy": "interactive",
             "engine": None,
             "cpu_backend": cpu_backend,
             "execution_policy": execution_policy,
