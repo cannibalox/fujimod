@@ -297,7 +297,7 @@
           "id": "stock/record-picture",
           "label": "Record picture",
           "stage": "stock",
-          "result": "fail",
+          "result": "stale",
           "passed": 0,
           "total": 1,
           "milestone": true
@@ -315,10 +315,11 @@
           "id": "stock/control-input",
           "label": "Control input",
           "stage": "stock",
-          "result": "fail",
-          "passed": 0,
-          "total": 1,
-          "milestone": true
+          "result": "stale",
+          "passed": 22,
+          "total": 66,
+          "milestone": true,
+          "detail": "22 of 66"
         },
         {
           "id": "stock/control-layout",
@@ -369,7 +370,7 @@
           "id": "stock/playback-picture",
           "label": "Playback picture",
           "stage": "stock",
-          "result": "fail",
+          "result": "stale",
           "passed": 0,
           "total": 1,
           "milestone": true
@@ -468,7 +469,7 @@
         {
           "id": "camera-debug",
           "title": "Debug mode saved persistently",
-          "result": "not-run"
+          "result": "pass"
         },
         {
           "id": "camera-debug-card",
@@ -478,7 +479,7 @@
         {
           "id": "camera-normal",
           "title": "FF80 answers in normal mode",
-          "result": "not-run"
+          "result": "pass"
         },
         {
           "id": "camera-restart",
@@ -568,9 +569,9 @@
           "id": "camera-debug",
           "label": "Debug mode saved persistently",
           "stage": "camera-debug",
-          "result": "not-run",
-          "passed": 0,
-          "total": 0
+          "result": "pass",
+          "passed": 1,
+          "total": 1
         },
         {
           "id": "camera-debug-card",
@@ -584,9 +585,9 @@
           "id": "camera-normal",
           "label": "FF80 answers in normal mode",
           "stage": "camera-normal",
-          "result": "not-run",
-          "passed": 0,
-          "total": 0
+          "result": "pass",
+          "passed": 1,
+          "total": 1
         },
         {
           "id": "camera-restart",
@@ -2100,7 +2101,7 @@
   ],
   "stock": {
     "record-picture": {
-      "result": "fail",
+      "result": "stale",
       "passed": 0,
       "total": 1
     },
@@ -2110,9 +2111,9 @@
       "total": 2
     },
     "control-input": {
-      "result": "fail",
-      "passed": 0,
-      "total": 1
+      "result": "stale",
+      "passed": 22,
+      "total": 66
     },
     "focus": {
       "result": "stale",
@@ -2130,7 +2131,7 @@
       "total": 15
     },
     "playback-picture": {
-      "result": "fail",
+      "result": "stale",
       "passed": 0,
       "total": 4
     },
