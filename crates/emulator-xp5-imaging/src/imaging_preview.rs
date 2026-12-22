@@ -154,6 +154,9 @@ pub struct StillPath {
     pub movie: bool,
     /// Shared `0xff960000..0xff96d000` film 3D LUT register pages, when wired on the board.
     pub film_lut: Option<super::colour::FilmLutMemory>,
+    /// The gated X-T50 1.32 card-RAW colour profile (gain row, calibrated E, first-set 3D
+    /// table selection).
+    pub card_raw_gain_row: bool,
 }
 impl StillPath {
     /// The inline picture of a queued movie run with the RIFP words `r`, if it is one.
@@ -606,6 +609,7 @@ impl Device for Rifp {
                     still.sensor.cfa(),
                     &job,
                     still.film_lut.as_ref(),
+                    still.card_raw_gain_row,
                 )
             {
                 // As for the other movie starts: one the model cannot follow is logged.
@@ -650,8 +654,19 @@ impl Device for Rifp {
                     raw,
                     still.sensor.cfa(),
                     still.film_lut.as_ref(),
+                    still.card_raw_gain_row,
                 ) {
                     Ok(picture) => {
+                        // The picture replaced those bytes: a still channel picture the model
+                        // recorded at that address no longer holds RAW there, so a later run
+                        // reading it (the mode 0x10002002 copies of X-T50 1.32 RAW
+                        // conversion, from the picture at 0xbb200000 written inside the still
+                        // RAW at 0xbb10d140) copies the picture instead of developing it.
+                        still.sensor.overwrite_still_raw(
+                            picture.address,
+                            picture.pitch,
+                            picture.lines,
+                        );
                         self.state.yc_output = Some(picture);
                         still.output.set(Some(picture));
                         ran = Some(picture);
