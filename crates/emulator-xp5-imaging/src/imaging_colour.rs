@@ -116,14 +116,23 @@
 //! and the static `0xff960000` table bit for bit; the gated profile uses:
 //!
 //! * **New E.** The 14-bit linear level is `clip(round(lin_raw * E), 0, 16383)` with
-//!   `lin_raw = (raw - 1024) * 16383 / (XT5_GAIN[c] * 7679.5)` and `E = 0.61`
+//!   `lin_raw = (raw - 1024) * 16383 / (XT5_GAIN[c] * 7679.5)` and `E = 0.58`
 //!   ([`XT50_CARD_RAW_LEVEL_GAIN`]). The existing [`linear_levels`] computes exactly this when
 //!   the response exposure is `1 / E` ([`XT50_CARD_RAW_EXPOSURE`]):
 //!   `linear(c, sample) = (sample - 1024) / (XT5_GAIN[c] * exposure * 7679.5) = lin_raw * E / 16383`,
-//!   and its `.clamp(0, 1) * FULL` clips at `FULL` **after** the E gain (raw above ~13613 for
-//!   green clips, not at the X-T5 white raw 8704). On the five camera planes one global
-//!   `E = 0.62` gave mean Y error 3.70 vs 4.65 at 2.2; the profile uses 0.61 (the per-film best
-//!   is 0.557-0.646).
+//!   and its `.clamp(0, 1) * FULL` clips at `FULL` **after** the E gain (raw above ~14265 for
+//!   green clips at E = 0.58, not at the X-T5 white raw 8704). On the five camera planes one global
+//!   `E = 0.62` gave mean Y error 3.70 vs 4.65 at 2.2 (the Session 43 per-film best was
+//!   0.557-0.646). **Session 45d refit:** with the group 13 wrapper in the law, the emulator
+//!   mean Y error of the five planes is 2.566 / 2.528 / 2.562 / 2.596 at `E` = 0.62 / 0.63 /
+//!   0.64 / 0.65 (per-film best 0.62 / 0.63 / 0.65 / 0.63 / 0.63). The wrapper removed the
+//!   film-1/4 exposure offset the row-only fit carried. **Session 45l/45m refit:** with the
+//!   lens-shading field ([`Shading`]) in the law E falls back to **0.58**, the v2-gray fit's own
+//!   exposure: the 0.63 was inflated to absorb the missing field (its mean is 1.108). A free
+//!   6-parameter fit on the five planes returns a = 0.5808, and the offline plane model's mean
+//!   Y error is 1.944 at E 0.58 against 2.472 without the field (0.57 / 0.575 / 0.585 / 0.59 /
+//!   0.60: 1.990 / 1.957 / 1.953 / 1.981 / 2.085); 0.60 overshoots the camY 128-160 bin
+//!   (+0.6..+3.3 against -1.2 at 0.58).
 //! * **Gain row `0xffd06004..0xffd06054`** (40 u16 points, weights word `0x000c0e06` = 6, 14,
 //!   12). Thirteen cubic Bezier segments with widths
 //!   `[4,4,8,16,32,64,128,256,512,512,512,1024,1024]` (sum 4096, `T_BITS = 9`, 512 = x1) give
@@ -146,8 +155,104 @@
 //!   RAM and decodes it with the two Q10 matrices; a failed or all-zero read falls back to the
 //!   firmware-stored table at `0x1d1dd88 + type * 0xb640`. Trace: film-9 -> table 2, film-11 ->
 //!   table 1, REALA ACE -> table 3, film-1/4/12 -> no table (film-12 writes the matrices but
-//!   enable/pointer 0). The shadow map, extra-colour block, detail/NR and demosaic remain
-//!   unmodelled.
+//!   enable/pointer 0). The shadow map, extra-colour block and detail/NR remain unmodelled.
+//! * **Bilinear demosaic (Session 45b).** The gated profile also develops with an opt-in
+//!   radius-2 distance-weighted same-colour average ([`xtrans::Raw::sites_bilinear`],
+//!   [`ColourPath::with_bilinear`]) instead of the shared nearest-site law: each colour is the
+//!   weighted average of the linearised levels of its same-colour sites within two sites,
+//!   weighted by inverse squared distance and normalised to sum one. Opt-in, so every other
+//!   profile and the declared law keep nearest.
+//! * **9 x 9 luma low-pass (`0xffd07100` bit 8, `0xffd07214..0xffd07232`; Session 45j).** The
+//!   group-4 header bit 8 enables the 15-tap octant-symmetric Q10 luma kernel, stored as two
+//!   signed 11-bit taps a word (low half first) for the offsets `(i, j)` with `i <= j` in the
+//!   order `(0,0) (0,1) (1,1) (0,2) (1,2) (2,2) .. (4,4)` and applied to the developed 8-bit
+//!   luma after the colour path: `Y' = (sum k * Y + 420) >> 10` (the X70 law's offset,
+//!   `emulator/film_demosaic.py::luma_filter`); the plane edges replicate. The film-12 (ACROS)
+//!   develop pass is the only one that enables it (`0xffd07100` = 0x30115115, kernel
+//!   664,148,33,-103,-23,16,55,12,-9,5,-19,-4,3,-2,1, sum 1024 = the X100VI profile 5); the
+//!   colour films' header (0x30111415, film-9/11 0x30115415) has bit 8 clear and the kernel
+//!   word holds the identity `0x3ff`. Opt-in ([`ColourPath::with_luma_filter`]); the stage is
+//!   inert when bit 8 is clear or the kernel is the identity (or all zero).
+//! * **Colour-ratio chroma refinement (Session 45j/45k).** The X70-law demosaic's colour part
+//!   (`emulator/film_demosaic.py::demosaic_clean`, `chroma = Y * Cbar / Ybar`) on the bilinear
+//!   channels: `Cbar` is the uniform same-colour average of the radius-4 (9 x 9) window
+//!   ([`xtrans::Raw::sites_window`]), `Ybar` its luma `(Cbar_r + 2 Cbar_g + Cbar_b) / 4`, and
+//!   `Y` the pixel's own bilinear luma, so the colour ratio is smoothed while the luminance
+//!   stays the bilinear one. Opt-in on the bilinear path ([`ColourPath::with_chroma_ratio`]).
+//!   Offline (Session 45j/45k) it lowers Cr mean abs error on every colour film (film-1
+//!   3.32 -> 2.41, film-4 1.48 -> 1.07, film-9 3.46 -> 2.55, film-11 1.27 -> 0.99) without the
+//!   X70 luminance filter's Y loss. **Emulator (Session 45k, the five planes on top of the
+//!   9 x 9 luma filter, Y / Cb / Cr mean abs and ident %)**: film-1 2.26 / 2.26 / 2.63 / 20.52
+//!   -> 2.26 / 2.22 / 2.28 / 21.42, film-4 2.09 / 2.49 / 1.09 / 34.38 -> 2.09 / 2.49 / 0.91 /
+//!   35.23, film-9 3.15 / 3.87 / 3.06 / 11.04 -> 3.17 / 3.89 / 2.57 / 11.39, film-11
+//!   2.68 / 1.39 / 0.97 / 26.12 -> 2.68 / 1.34 / 0.88 / 27.57, film-12 2.43 / 0 / 0 / 58.39 ->
+//!   2.42 / 0 / 0 / 58.60. Film-9's Cb mean abs rises by 0.02 (its chroma error is the
+//!   unmodelled extra-colour stage's bias: the model's Cb std 7.61 -> 7.43 against the
+//!   camera's 6.12, so the refinement moves the right way) and its Y by 0.02; a YCbCr hybrid
+//!   (bilinear Y byte, refined chroma) keeps film-9's Y but still has film-9 Cb 3.89 and
+//!   film-4 Y 2.10. **The stage is implemented and tested but NOT wired into the gated
+//!   profile**: add `.with_chroma_ratio()` in `imaging_still.rs` to enable it.
+//! * **Processing group 13 wrapper `0xffd0b500..0xffd0b5f4` (Session 45c/45d).** The 62-word
+//!   "processing group 13" register block is built by the X-T50 packer `0x1462fa0`
+//!   (`processing_parameters_build` `0x31dd2e4`) and is enabled in the **film-1/4 develop
+//!   pass only**: its 62 words are zero in the film-9/11/12 develop passes, and the vector the
+//!   film-9/11/12 PostYC pass and the film-12 ACROS variant carry is not the camera's
+//!   `0xbb200000` reference plane (so it is never applied). Opt-in
+//!   ([`ColourPath::with_group13`]); the stage is inert when enable A (`0xffd0b500` bit 0) is
+//!   clear. Layout (offsets from `0xffd0b500`; the words are read through the same `word`
+//!   closure as the gain row, i.e. offsets from `0xffd02000`): `0x00` bit 0 enable A;
+//!   `0x04..0x30` two Q10 matrices in the [`matrix`] `packed=false` layout (two 13-bit signed
+//!   halves a word, the third of each row alone): M1 YCbCr->RGB
+//!   `[1024,0,1436, 1024,-352,-731, 1024,1815,0]` and M2 RGB->YCbCr
+//!   `[306,601,117, -173,-339,512, 512,-429,-83]` (BT.601); `0x34..0x38` ten step nibbles and
+//!   `0x3c..0x78` 31 points of curve A (firmware tone-curve list id 12, ~gamma 2.2);
+//!   `0x7c..0x86` five config halfwords (inert); `0x88..0x9c` M3 in the same Q10 layout
+//!   `[1432,-408,0, 0,1024,0, 0,-44,1068]`; `0xa0..0xa4` step nibbles and `0xa8..0xe4` points of
+//!   curve B (id 13, the PROVIA widths); `0xe8..0xf2` config; `0xf4` bit 0 enable B. The law,
+//!   applied to the pass's final (pre-clamp) 8-bit YCbCr of each pixel: YCbCr -> RGB (M1 Q10,
+//!   chroma centred) -> clamp 0..255 -> `<< 6` -> curve A -> M3 (Q10, clamp 0..0x3fff) ->
+//!   curve B (skipped when enable B is clear) -> `(+32) >> 6` -> RGB -> YCbCr (M2 Q10). Both
+//!   curves use the standard XP5 31-point law ([`inputs`] / [`expand`]) and fall back to the
+//!   identity when all 31 points are zero. 4:2:2 pairs ([`PairLaw`]): the RIFP output is a
+//!   packed stream whose pair shares one Cb/Cr, so the pair's averaged chroma is the law's
+//!   input for both pixels and the packed chroma is the average of the two outputs
+//!   ([`PairLaw::SharedAverage`], measured best on the emulator planes at E = 0.63: film-1
+//!   Y / Cb / Cr 2.26 / 2.26 / 2.63 against 2.29 / 2.24 / 2.64 for the per-pixel chroma of
+//!   [`PairLaw::Own`] and 2.26 / 2.30 / 2.66 for the first pixel's output of
+//!   [`PairLaw::SharedFirst`]; film-4 2.09 / 2.49 / 1.09 against 2.10 / 2.51 / 1.11).
+//! * **Lens shading (peripheral illumination; Session 45l/45m).** The X-T50 develop has a
+//!   smooth multiplicative field on the RAW-derived linear level that neither the offline
+//!   plane model nor the emulator modelled; it is the shared camY 128-160 mid-tone residual
+//!   (worker L: the residual's spatial shape is the Session 43 / worker H v2-gray field, and no
+//!   low-pass, bilateral or coring operator moves the bin). The gated profile applies the field
+//!   of [`XT50_CARD_RAW_SHADING`] ([`Shading`])
+//!   `shade(x, y) = exp(c1 u + c2 v + c3 u^2 + c4 v^2 + c5 u v)` with
+//!   `u = (x - W/2)/(W/2)`, `v = (y - H/2)/(H/2)` on the **sensor frame** (`x` the sample
+//!   column, `y` the line of the RAW input, `W` x `H` its size: 7752 x 5184 for the reference
+//!   RAF, where u = (x - 3876)/3876 and v = (y - 2592)/2592): 1.000 at the centre, 1.331 /
+//!   1.360 / 1.354 / 1.336 at the corners (0, 0), (W-1, 0), (0, H-1), (W-1, H-1), mean 1.108.
+//!   It scales the **unclamped** linear level ([`linear_levels_unclipped`] at exposure 1.0)
+//!   together with the exposure, **before** the clip and the gain row:
+//!   `level = clip(round(lin_raw * shade(x, y) * E), 0, FULL)` ([`develop_422_line_unclipped`]) —
+//!   a gain commutes with E, not with the gain row or the curves, so the field precedes the row,
+//!   and clipping after both keeps a corner highlight at its shaded, exposed level (a green
+//!   sample of raw 13214, `lin_raw` 26005, develops 15083 at the centre and clips at 16383 at
+//!   the frame corner: 26005 * 1.3311 * 0.58 = 20077). f64 `exp` per sample pixel, one multiply
+//!   per channel, no table. Opt-in ([`ColourPath::with_shading`]); the default profile and every
+//!   other firmware keep no shading stage and bit-identical lines. **Emulator (Session 45m, the five
+//!   planes at E = 0.58, Y / Cb / Cr mean abs and ident %, before -> after)**: film-1
+//!   2.26 / 2.22 / 2.28 / 21.42 -> **2.03** / 2.31 / 2.29 / 20.59, film-4 2.09 / 2.49 / 0.91 /
+//!   35.23 -> **1.57** / 2.53 / 0.87 / 36.43, film-9 3.17 / 3.89 / 2.57 / 11.39 -> **2.64** /
+//!   4.03 / 2.77 / 10.79, film-11 2.68 / 1.34 / 0.88 / 27.57 -> **2.09** / 1.47 / 0.95 / 25.98,
+//!   film-12 2.42 / 0 / 0 / 58.60 -> **1.84** / 0 / 0 / 58.59: mean Y mean abs 2.524 -> **2.034**
+//!   (the offline bilinear replica predicted 1.918); Y bias +0.52 / -0.00 / -1.83 / -0.78 /
+//!   -1.02 against the offline +0.62 / +0.03 / -1.88 / -0.93 / -1.07 (the shared camY 128-160
+//!   mid-tone residual is gone). E = 0.585 on the emulator planes gives mean Y mean abs 2.046
+//!   (per film 2.07 / 1.60 / 2.61 / 2.11 / 1.84, bias mean -0.44 against -0.62), so 0.58 is the
+//!   emulator's optimum too. Caveat: the field is fitted on luma, and the emulator's chroma
+//!   error rises slightly on film-1 / film-9 / film-11 (mean Cb 1.99 -> 2.07, mean Cr 1.33 ->
+//!   1.38, ident -0.4): their colour residuals are the unmodelled extra-colour stage, and the
+//!   camera's shading sits before its colour matrix and chroma NR.
 use fujimod_emulator_imaging::xtrans;
 use std::sync::{Arc, Mutex};
 
@@ -158,10 +263,65 @@ use std::sync::{Arc, Mutex};
 pub const CARD_RAW_EXPOSURE: f64 = 1.0 / CARD_RAW_LEVEL_GAIN;
 /// The camera's level gain of a card RAW before the programmed tone curve (`1/CARD_RAW_EXPOSURE`).
 pub const CARD_RAW_LEVEL_GAIN: f64 = 2.2;
-/// Calibrated X-T50 1.32 card-RAW level gain E with the 40-u16 gain row (Session 43).
-pub const XT50_CARD_RAW_LEVEL_GAIN: f64 = 0.61;
+/// Calibrated X-T50 1.32 card-RAW level gain E with the 40-u16 gain row, the group 13 wrapper
+/// and the lens-shading field (Session 43 row fit; refitted in Session 45d with the wrapper,
+/// and in Session 45l/45m to 0.58 with the field, whose mean is 1.108 — the v2-gray fit's own
+/// exposure, and the free 6-parameter plane fit's a = 0.5808).
+pub const XT50_CARD_RAW_LEVEL_GAIN: f64 = 0.58;
 /// Exposure (`1 / E`) that makes [`linear_levels`] produce `clip(round(lin_raw * E), 0, FULL)`.
 pub const XT50_CARD_RAW_EXPOSURE: f64 = 1.0 / XT50_CARD_RAW_LEVEL_GAIN;
+
+/// Coefficients `(c1, c2, c3, c4, c5)` of the X-T50 lens-shading (peripheral-illumination) field
+/// of the gated card-RAW profile: the v2-gray fit's shared field (Session 43 addendum 3, worker
+/// H), which the Session 45l free 6-parameter fit on the five camera planes confirmed
+/// (`(0.0024, -0.0002, 0.2339, 0.0196, -0.0088)`, these within 0.85-1.15x).
+pub const XT50_CARD_RAW_SHADING: [f64; 5] = [0.0021, -0.0002, 0.2760, 0.0205, -0.0086];
+
+/// The lens-shading (peripheral-illumination) field of the gated X-T50 card-RAW profile: a
+/// smooth multiplicative gain on the linear level of every RAW sample,
+/// `shade(x, y) = exp(c1 u + c2 v + c3 u^2 + c4 v^2 + c5 u v)` with `u = (x - W/2) / (W/2)`,
+/// `v = (y - H/2) / (H/2)` on the sensor frame (`x` the sample column, `y` the line of the RAW
+/// input, `W` x `H` its size): 1.000 at the centre, 1.331 / 1.360 / 1.354 / 1.336 at the
+/// corners, mean 1.108. The camera applies it to the RAW-derived linear before its tone curve;
+/// with the stage on, the developed 14-bit level of a sample is
+/// `clip(round(lin_raw * at(x, y) * E), 0, FULL)` = `clip(round(lin_raw * gain(x, y)), 0, FULL)`
+/// with `lin_raw` the unclamped linear level ([`linear_levels_unclipped`]) and `E = 1 /
+/// exposure` ([`develop_422_line_unclipped`]). f64 `exp` per sample pixel, one multiply per
+/// channel, no table. Opt-in ([`ColourPath::with_shading`]); the default profile keeps no
+/// shading stage ([`Shading`] is `None`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Shading {
+    /// Coefficients `(c1, c2, c3, c4, c5)` of the quadratic form ([`XT50_CARD_RAW_SHADING`]).
+    pub c: [f64; 5],
+    /// Half the sensor frame the field is defined on (pixels, lines): `u` and `v` run -1..1.
+    pub half: [f64; 2],
+    /// Exposure (`1 / E`) applied after the field and before the clip.
+    pub exposure: f64,
+}
+
+impl Shading {
+    /// The X-T50 card-RAW field (`XT50_CARD_RAW_SHADING`) on a `width` x `lines` sensor frame
+    /// at the profile's exposure ([`XT50_CARD_RAW_EXPOSURE`]).
+    pub fn xt50(width: usize, lines: usize) -> Self {
+        Self {
+            c: XT50_CARD_RAW_SHADING,
+            half: [width as f64 / 2.0, lines as f64 / 2.0],
+            exposure: XT50_CARD_RAW_EXPOSURE,
+        }
+    }
+    /// The field alone at sample `x` of line `y` of the frame (1.000 at its centre).
+    pub fn at(&self, x: usize, y: usize) -> f64 {
+        let u = (x as f64 - self.half[0]) / self.half[0];
+        let v = (y as f64 - self.half[1]) / self.half[1];
+        let c = self.c;
+        (c[0] * u + c[1] * v + c[2] * u * u + c[3] * v * v + c[4] * u * v).exp()
+    }
+    /// The factor the stage applies to the unclamped 14-bit linear level of sample `x` of line
+    /// `y`: the field times the exposure `E = 1 / exposure`.
+    pub fn gain(&self, x: usize, y: usize) -> f64 {
+        self.at(x, y) / self.exposure
+    }
+}
 
 /// Base and byte span of the XP5 3D LUT register bank (`0xff960000..0xff96d000`).
 pub const FILM_LUT_BASE: u64 = 0xff96_0000;
@@ -425,6 +585,43 @@ const GAIN_ROW: u64 = 0x4008;
 const GAIN_ROW_POINTS: usize = 40;
 const GAIN_ROW_WIDTHS: [usize; 13] = [4, 4, 8, 16, 32, 64, 128, 256, 512, 512, 512, 1024, 1024];
 
+/// XP5 processing group 13 wrapper (`0xffd0b500..0xffd0b5f4`), offsets from `0xffd02000`.
+const GROUP13_ENABLE_A: u64 = 0x9500;
+const GROUP13_TO_RGB: u64 = 0x9504;
+const GROUP13_TO_YCBCR: u64 = 0x951c;
+const GROUP13_STEPS_A: u64 = 0x9534;
+const GROUP13_CURVE_A: u64 = 0x953c;
+const GROUP13_MATRIX: u64 = 0x9588;
+const GROUP13_STEPS_B: u64 = 0x95a0;
+const GROUP13_CURVE_B: u64 = 0x95a8;
+const GROUP13_ENABLE_B: u64 = 0x95f4;
+
+/// XP5 9 x 9 luma low-pass (`0xffd07100` bit 8 enable, `0xffd07214..0xffd07232` kernel),
+/// offsets from `0xffd02000`.
+const LUMA_FILTER_ENABLE: u64 = 0x5100;
+const LUMA_FILTER_KERNEL: u64 = 0x5214;
+/// The rounding of the luma-filter law `(sum k * Y + LUMA_ROUND) >> 10` (the X70 law's 420;
+/// with it the identity kernel `(0x3ff, 0, ..)` leaves every 8-bit luma unchanged).
+const LUMA_ROUND: i64 = 420;
+/// The octant offsets of the 15 luma-kernel taps, in register order (`i <= j`).
+const LUMA_OCTANT: [(i32, i32); 15] = [
+    (0, 0),
+    (0, 1),
+    (1, 1),
+    (0, 2),
+    (1, 2),
+    (2, 2),
+    (0, 3),
+    (1, 3),
+    (2, 3),
+    (3, 3),
+    (0, 4),
+    (1, 4),
+    (2, 4),
+    (3, 4),
+    (4, 4),
+];
+
 /// XP5 first-set 3D table selector (`0xffd08000..0xffd0803c`), offsets from `0xffd02000`.
 const FIRST_TABLE_ENABLE: u64 = 0x6000;
 const FIRST_TABLE_TO_RGB: u64 = 0x6004;
@@ -564,8 +761,215 @@ impl LumaBands {
     }
 }
 
-/// The colour path words of one RIFP run (see the module notes).
+/// How the group 13 law treats a packed 4:2:2 pixel pair (the pair shares one Cb/Cr).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PairLaw {
+    /// Each pixel enters the law with its own chroma (the full-resolution chroma the colour
+    /// path produces); the packed pair keeps the average of the two outputs' chroma. The
+    /// variant the decoded law was fitted with offline; on the emulator planes it is a hair
+    /// behind [`PairLaw::SharedAverage`].
+    Own,
+    /// The pair's averaged chroma is the law's input for both pixels; the packed chroma is
+    /// the average of the two outputs. **The default** ([`ColourPath::with_group13`]): the
+    /// RIFP output is a packed 4:2:2 stream that carries one chroma a pair, and it measured
+    /// best on the five camera planes.
+    SharedAverage,
+    /// The pair's averaged chroma is the law's input for both pixels; the packed chroma is
+    /// the first pixel's output.
+    SharedFirst,
+}
+
+/// XP5 processing group 13 (`0xffd0b500..0xffd0b5f4`): the YCbCr -> RGB -> curves -> RGB ->
+/// YCbCr wrapper stage of the X-T50 1.32 film-1/4 develop pass (see the module notes).
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Group13 {
+    /// Enable A (`0xffd0b500` bit 0): the stage runs. Clear leaves the pixel unchanged.
+    pub enable_a: bool,
+    /// Enable B (`0xffd0b5f4` bit 0): curve B is applied after M3.
+    pub enable_b: bool,
+    /// M1, Q10 YCbCr -> RGB (full-range Y, centred chroma).
+    pub to_rgb: [[i32; 3]; 3],
+    /// M2, Q10 RGB -> YCbCr.
+    pub to_ycbcr: [[i32; 3]; 3],
+    /// M3, Q10 14-bit RGB matrix between the two curves.
+    pub matrix: [[i32; 3]; 3],
+    /// Curve A (14-bit in, 14-bit out); `None` is the identity (all points zero).
+    curve_a: Option<Box<[u16]>>,
+    /// Curve B; `None` when enable B is clear or all its points are zero (identity).
+    curve_b: Option<Box<[u16]>>,
+    /// 4:2:2 pair handling ([`PairLaw`]).
+    pub pair: PairLaw,
+}
+
+impl Group13 {
+    /// Read the 62 words of the group from `word` (offsets from `0xffd02000`). `None` when
+    /// enable A is clear: the stage is inert.
+    fn from_words(word: impl Fn(u64) -> u32, pair: PairLaw) -> Option<Self> {
+        let enable_a = word(GROUP13_ENABLE_A) & 1 != 0;
+        if !enable_a {
+            return None;
+        }
+        let enable_b = word(GROUP13_ENABLE_B) & 1 != 0;
+        let curve = |steps_at: u64, curve_at: u64| -> Option<Box<[u16]>> {
+            let points: [u16; POINTS] = std::array::from_fn(|i| {
+                let i = i as u64;
+                ((word(curve_at + i / 2 * 4) >> (i % 2 * 16)) & 0x3fff) as u16
+            });
+            if points.iter().all(|point| *point == 0) {
+                return None;
+            }
+            let steps: [u8; 10] = std::array::from_fn(|i| {
+                (word(steps_at + i as u64 / 8 * 4) >> (i % 8 * 4) & 0xf) as u8
+            });
+            Some(expand(&points, &inputs(&steps)).into_boxed_slice())
+        };
+        Some(Self {
+            enable_a,
+            enable_b,
+            to_rgb: matrix(&word, GROUP13_TO_RGB, false),
+            to_ycbcr: matrix(&word, GROUP13_TO_YCBCR, false),
+            matrix: matrix(&word, GROUP13_MATRIX, false),
+            curve_a: curve(GROUP13_STEPS_A, GROUP13_CURVE_A),
+            curve_b: if enable_b {
+                curve(GROUP13_STEPS_B, GROUP13_CURVE_B)
+            } else {
+                None
+            },
+            pair,
+        })
+    }
+
+    /// Whether the stage changes the pixel (enable A).
+    pub fn enabled(&self) -> bool {
+        self.enable_a
+    }
+
+    /// The wrapper law on one pixel's YCbCr (`Y 0..255`, `Cb`/`Cr` offset by 128, as
+    /// [`ColourPath::ycbcr`] returns them): YCbCr -> RGB (M1) -> clamp -> `<< 6` -> curve A ->
+    /// M3 -> curve B -> `(+32) >> 6` -> RGB -> YCbCr (M2).
+    pub fn apply(&self, ycc: [i32; 3]) -> [i32; 3] {
+        let q10 = |row: [i32; 3], v: [i32; 3]| {
+            (row[0] * v[0] + row[1] * v[1] + row[2] * v[2] + 512) >> 10
+        };
+        let (y, cb, cr) = (ycc[0], ycc[1] - 128, ycc[2] - 128);
+        let rgb: [i32; 3] = std::array::from_fn(|i| q10(self.to_rgb[i], [y, cb, cr]).clamp(0, 255));
+        let mut x: [i32; 3] = rgb.map(|v| v << 6);
+        if let Some(curve) = &self.curve_a {
+            x = x.map(|v| i32::from(curve[v.clamp(0, FULL) as usize]));
+        }
+        x = std::array::from_fn(|i| q10(self.matrix[i], x).clamp(0, FULL));
+        if let Some(curve) = &self.curve_b {
+            x = x.map(|v| i32::from(curve[v.clamp(0, FULL) as usize]));
+        }
+        let rgb8: [i32; 3] = x.map(|v| ((v + 32) >> 6).clamp(0, 255));
+        [
+            q10(self.to_ycbcr[0], rgb8).clamp(0, 255),
+            q10(self.to_ycbcr[1], rgb8).clamp(-128, 127) + 128,
+            q10(self.to_ycbcr[2], rgb8).clamp(-128, 127) + 128,
+        ]
+    }
+}
+
+/// XP5 9 x 9 octant-symmetric luma low-pass (`0xffd07100` bit 8, kernel
+/// `0xffd07214..0xffd07232`): the 15-tap Q10 kernel of the film-12 (ACROS) develop pass
+/// (X100VI profile 5), applied to the developed 8-bit luma after the colour path.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LumaFilter {
+    /// The 15 signed 11-bit octant taps, for the offsets `(i, j)` with `i <= j` in the order
+    /// `(0,0) (0,1) (1,1) (0,2) (1,2) (2,2) .. (4,4)`.
+    pub taps: [i32; 15],
+    /// The full 9 x 9 kernel built from `taps`: row `dy + 4`, column `dx + 4`.
+    kernel: [i32; 81],
+}
+
+impl LumaFilter {
+    /// Read the kernel from `word` (offsets from `0xffd02000`). `None` when the enable
+    /// (`0xffd07100` bit 8) is clear or the kernel is all zero or the identity
+    /// `(0x3ff, 0, ..)`: the stage is inert.
+    fn from_words(word: impl Fn(u64) -> u32) -> Option<Self> {
+        if word(LUMA_FILTER_ENABLE) & 1 << 8 == 0 {
+            return None;
+        }
+        let taps: [i32; 15] = std::array::from_fn(|i| {
+            let i = i as u64;
+            let half = word(LUMA_FILTER_KERNEL + i / 2 * 4) >> (i % 2 * 16);
+            (((half & 0x7ff) as i32) << 21) >> 21
+        });
+        let identity = taps[0] == 0x3ff && taps[1..].iter().all(|tap| *tap == 0);
+        if identity || taps.iter().all(|tap| *tap == 0) {
+            return None;
+        }
+        let mut kernel = [0i32; 81];
+        for dy in -4i32..=4 {
+            for dx in -4i32..=4 {
+                let key = (dy.abs().min(dx.abs()), dy.abs().max(dx.abs()));
+                let index = LUMA_OCTANT
+                    .iter()
+                    .position(|octant| *octant == key)
+                    .expect("every 9 x 9 offset is in the octant");
+                kernel[((dy + 4) * 9 + dx + 4) as usize] = taps[index];
+            }
+        }
+        Some(Self { taps, kernel })
+    }
+
+    /// The sum of the 9 x 9 kernel (1024 for the ACROS profile 5).
+    pub fn sum(&self) -> i32 {
+        self.kernel.iter().sum()
+    }
+
+    /// The filtered 8-bit luma of pixel `(x, y)` of the 8-bit plane `plane` (`width` pixels by
+    /// `height` lines, edges replicated): `(sum k * Y + 420) >> 10`.
+    pub fn at(&self, plane: &[u8], width: usize, height: usize, x: usize, y: usize) -> u8 {
+        let row = |dy: i64| (y as i64 + dy).clamp(0, height as i64 - 1) as usize * width;
+        let mut acc = 0i64;
+        for dy in 0..9i64 {
+            let at = row(dy - 4);
+            for dx in 0..9i64 {
+                let k = self.kernel[(dy * 9 + dx) as usize];
+                if k == 0 {
+                    continue;
+                }
+                let sx = (x as i64 + dx - 4).clamp(0, width as i64 - 1) as usize;
+                acc += i64::from(k) * i64::from(plane[at + sx]);
+            }
+        }
+        ((acc + LUMA_ROUND) >> 10).clamp(0, 255) as u8
+    }
+
+    /// The filtered copy of the 8-bit luma plane `plane` (`width` x `height`, edges
+    /// replicated).
+    pub fn plane(&self, plane: &[u8], width: usize, height: usize) -> Vec<u8> {
+        let mut out = vec![0u8; width * height];
+        for y in 0..height {
+            for x in 0..width {
+                out[y * width + x] = self.at(plane, width, height, x, y);
+            }
+        }
+        out
+    }
+}
+
+/// Radius of the uniform same-colour window of the colour-ratio chroma refinement: the X70
+/// law's 9 x 9 window (`demosaic_clean(radius=4)` in `emulator/film_demosaic.py`).
+const CHROMA_RATIO_RADIUS: i64 = 4;
+
+/// The colour-ratio chroma refinement of the X70-law demosaic on the bilinear channels: each
+/// channel becomes `Y * Cbar[c] / Ybar` with `Cbar` the uniform same-colour window mean and
+/// `Ybar = (Cbar[0] + 2 Cbar[1] + Cbar[2]) / 4`, so the pixel keeps the bilinear luma
+/// `Y = (Rbar + 2 Gbar + Bbar) / 4` while its colour ratio is the smoothed one. Rounded and
+/// clamped to 0..[`FULL`]; a black window (`Ybar` 0) keeps the bilinear channels.
+fn chroma_ratio(bilinear: [f64; 3], window: [f64; 3]) -> [f64; 3] {
+    let luma = |rgb: [f64; 3]| (rgb[0] + 2.0 * rgb[1] + rgb[2]) / 4.0;
+    let (y, ybar) = (luma(bilinear), luma(window));
+    if ybar <= 0.0 {
+        return bilinear;
+    }
+    std::array::from_fn(|c| (y * window[c] / ybar).clamp(0.0, f64::from(FULL)))
+}
+
+/// The colour path words of one RIFP run (see the module notes).
+#[derive(Clone, Debug, PartialEq)]
 pub struct ColourPath {
     /// Colour gains (red, green, blue), unity 0x100.
     pub gains: [i32; 3],
@@ -584,8 +988,24 @@ pub struct ColourPath {
     pub luma_bands: Option<LumaBands>,
     /// Optional 17 x 17 x 17 film 3D LUT stage (`0xff960000..0xff96cb34`).
     pub lut: Option<Box<FilmLut>>,
+    /// Opt-in XP5 processing group 13 wrapper (`0xffd0b500..0xffd0b5f4`); `None` when the
+    /// stage was not requested or enable A is clear.
+    pub group13: Option<Group13>,
     /// Opt-in XP5 40-u16 gain row (`0xffd06004..0xffd06054`).
     gain_row: Option<GainRow>,
+    /// Opt-in radius-2 bilinear same-colour demosaic of the RAW samples (X-T50 card-RAW
+    /// profile); `false` keeps the shared nearest-site law.
+    pub bilinear: bool,
+    /// Opt-in XP5 9 x 9 luma low-pass (`0xffd07100` bit 8); `None` when the stage was not
+    /// requested, its enable is clear or the kernel is the identity. Applied by the caller to
+    /// the developed luma plane ([`LumaFilter::plane`]).
+    pub luma_filter: Option<LumaFilter>,
+    /// Opt-in colour-ratio chroma refinement of the bilinear channels ([`chroma_ratio`]); only
+    /// meaningful with [`ColourPath::bilinear`].
+    pub chroma_ratio: bool,
+    /// Opt-in lens-shading (peripheral-illumination) field of the gated X-T50 card-RAW profile
+    /// ([`Shading`]); `None` keeps the plain path.
+    pub shading: Option<Shading>,
 }
 
 /// A 13-bit signed field.
@@ -693,8 +1113,45 @@ impl ColourPath {
             chroma: (word(YC_SWITCHES) & 1 << 4 != 0 && chroma != IDENTITY).then_some(chroma),
             luma_bands: bands,
             lut: None,
+            group13: None,
             gain_row: None,
+            bilinear: false,
+            luma_filter: None,
+            chroma_ratio: false,
+            shading: None,
         }
+    }
+    /// Enable the XP5 processing group 13 wrapper from `word` offsets (from `0xffd02000`); a
+    /// block whose enable A (`0xffd0b500` bit 0) is clear leaves the stage off.
+    pub fn with_group13(mut self, word: impl Fn(u64) -> u32) -> Self {
+        self.group13 = Group13::from_words(word, PairLaw::SharedAverage);
+        self
+    }
+    /// Demosaic the RAW samples with the radius-2 bilinear same-colour average
+    /// ([`xtrans::Raw::sites_bilinear`]) instead of the shared nearest-site law.
+    pub fn with_bilinear(mut self) -> Self {
+        self.bilinear = true;
+        self
+    }
+    /// Refine the bilinear channels with the X70-law colour ratio ([`chroma_ratio`]): the
+    /// pixel keeps its bilinear luma and takes the smoothed radius-4 colour ratio.
+    pub fn with_chroma_ratio(mut self) -> Self {
+        self.chroma_ratio = true;
+        self
+    }
+    /// Apply the lens-shading field `shading` to the unclamped linear level of every RAW sample,
+    /// with the exposure, before the clip ([`Shading`]): the run's develop must then use
+    /// [`develop_422_line_unclipped`] with [`linear_levels_unclipped`] at exposure 1.0.
+    pub fn with_shading(mut self, shading: Shading) -> Self {
+        self.shading = Some(shading);
+        self
+    }
+    /// Enable the XP5 9 x 9 luma low-pass from `word` offsets (from `0xffd02000`); a block
+    /// whose enable (`0xffd07100` bit 8) is clear or whose kernel is the identity leaves the
+    /// stage off.
+    pub fn with_luma_filter(mut self, word: impl Fn(u64) -> u32) -> Self {
+        self.luma_filter = LumaFilter::from_words(word);
+        self
     }
     /// Enable the XP5 40-u16 gain row from `word` offsets (from `0xffd02000`); an absent or
     /// unity (`0x0200`) row leaves the stage off.
@@ -718,6 +1175,11 @@ impl ColourPath {
             && self.luma_bands.is_none()
             && self.lut.is_none()
             && self.gain_row.is_none()
+            && self.group13.is_none()
+            && !self.bilinear
+            && self.luma_filter.is_none()
+            && !self.chroma_ratio
+            && self.shading.is_none()
     }
     /// Y, Cb and Cr (not clamped) of linear 14-bit red, green and blue (see the module notes).
     pub fn ycbcr(&self, linear: [u16; 3]) -> [i32; 3] {
@@ -784,6 +1246,29 @@ impl ColourPath {
         if self.lut.is_some() {
             parts.push("film 3D LUT".into());
         }
+        if self.bilinear {
+            parts.push("bilinear demosaic".into());
+        }
+        if self.chroma_ratio {
+            parts.push("colour-ratio chroma (radius 4)".into());
+        }
+        if let Some(group) = &self.group13 {
+            parts.push(format!(
+                "group 13 wrapper (enable A {}, enable B {}, pair {:?})",
+                group.enable_a, group.enable_b, group.pair
+            ));
+        }
+        if let Some(filter) = &self.luma_filter {
+            parts.push(format!("9x9 luma filter (kernel sum {})", filter.sum()));
+        }
+        if let Some(shading) = &self.shading {
+            parts.push(format!(
+                "lens shading field (E {:.2}, centre {:.3}, corner {:.3})",
+                shading.exposure.recip(),
+                shading.at(shading.half[0] as usize, shading.half[1] as usize),
+                shading.at(0, 0),
+            ));
+        }
         match &self.ycbcr {
             Some(ycbcr) if *ycbcr != BT601 => parts.push(format!("YCbCr matrix {ycbcr:?}")),
             Some(_) => parts.push("YCbCr matrix BT.601 full range".into()),
@@ -820,9 +1305,25 @@ pub fn linear_levels(response: &xtrans::Response) -> Box<[Vec<u16>; 3]> {
     }))
 }
 
+/// The **unclamped** linear 14-bit level of each sample of each colour under `response`, in
+/// f64: `response.linear(c, sample) * FULL` with no `clip(0, 1)` and no rounding (the green
+/// samples reach 32766 at raw 16383). The lens-shading stage ([`Shading`]) applies its field
+/// and the exposure to this level and clips afterwards:
+/// `clip(round(lin_raw * shade(x, y) * E), 0, FULL)` ([`develop_422_line_unclipped`]). Use it
+/// with a response at exposure 1.0 (the stage carries the exposure itself).
+pub fn linear_levels_unclipped(response: &xtrans::Response) -> Box<[Vec<f64>; 3]> {
+    Box::new(std::array::from_fn(|c| {
+        (0..=u16::MAX)
+            .map(|sample| response.linear(c, sample) * f64::from(FULL))
+            .collect()
+    }))
+}
+
 /// One packed 4:2:2 line (Y0 Y1 Cb Cr) of `width` pixels (rounded up to a pair; an odd last
 /// pixel repeats) developed from line `y` of `raw` through `path`: pixel `x` takes the nearest
-/// site of each colour of sample `column(x)`, linearised by `levels` ([`linear_levels`]).
+/// site of each colour of sample `column(x)`, linearised by `levels` ([`linear_levels`]); with
+/// [`ColourPath::with_bilinear`] it takes instead the weighted average of the linearised
+/// levels of the radius-2 bilinear stencil's same-colour sites (`Raw::sites_bilinear`).
 pub fn develop_422_line(
     raw: &xtrans::Raw<'_>,
     path: &ColourPath,
@@ -831,21 +1332,99 @@ pub fn develop_422_line(
     width: usize,
     column: impl Fn(usize) -> usize,
 ) -> Vec<u8> {
+    develop_line(raw, path, y, width, column, |c, sample| {
+        f64::from(levels[c][usize::from(sample)])
+    })
+}
+
+/// [`develop_422_line`] with the unclamped linear level table of [`linear_levels_unclipped`]
+/// (a response at exposure 1.0) for a path with a lens-shading field
+/// ([`ColourPath::with_shading`]): the 14-bit level of the pixel at sample `column(x)` of line
+/// `y` is `clip(round(lin_raw * shade(column(x), y) * E), 0, FULL)` — the field and the
+/// exposure are applied to the unclamped linear level of the sample and the clip comes after
+/// both, so a corner sample above full clips at its shaded, exposed level (see the module
+/// notes). With `path.shading` `None` (no exposure) this is `linear_levels_unclipped` at the
+/// run's own exposure, rounded and clipped per pixel.
+pub fn develop_422_line_unclipped(
+    raw: &xtrans::Raw<'_>,
+    path: &ColourPath,
+    linear: &[Vec<f64>; 3],
+    y: usize,
+    width: usize,
+    column: impl Fn(usize) -> usize,
+) -> Vec<u8> {
+    develop_line(raw, path, y, width, column, |c, sample| {
+        linear[c][usize::from(sample)]
+    })
+}
+
+/// The shared develop of [`develop_422_line`] and [`develop_422_line_unclipped`]:
+/// `value(c, sample)` gives the 14-bit linear level of a RAW sample of the line, rounded and
+/// clipped per pixel to `0..FULL` after the path's lens-shading gain ([`Shading::gain`]; 1
+/// without the stage). The tables of [`linear_levels`] are already rounded and clipped, so the
+/// plain path is unchanged bit for bit; [`linear_levels_unclipped`] is not, which is what the
+/// shading stage needs (the clip after the field and the exposure).
+fn develop_line(
+    raw: &xtrans::Raw<'_>,
+    path: &ColourPath,
+    y: usize,
+    width: usize,
+    column: impl Fn(usize) -> usize,
+    value: impl Fn(usize, u16) -> f64,
+) -> Vec<u8> {
     let byte = |v: i32| v.clamp(0, 255) as u8;
     let pairs = width.div_ceil(2);
     let mut line = Vec::with_capacity(4 * pairs);
+    let group13 = path.group13.as_ref().filter(|group| group.enabled());
     for pair in 0..pairs {
         let [a, b] = [0, 1].map(|i| {
             let x = (2 * pair + i).min(width - 1);
-            let sites = raw.sites(column(x), y);
-            path.ycbcr(std::array::from_fn(|c| levels[c][usize::from(sites[c])]))
+            let sample = column(x);
+            // The lens-shading field and the exposure of this pixel's own frame position
+            // (`None` on every profile without the stage: the table already carries the
+            // exposure and the clip).
+            let gain = path
+                .shading
+                .as_ref()
+                .map_or(1.0, |field| field.gain(sample, y));
+            let finish = |rgb: [f64; 3]| -> [u16; 3] {
+                rgb.map(|level| (level * gain).round().clamp(0., f64::from(FULL)) as u16)
+            };
+            if path.bilinear && path.chroma_ratio {
+                let bilinear = raw.sites_bilinear(sample, y, &value);
+                let window = raw.sites_window(sample, y, CHROMA_RATIO_RADIUS, &value);
+                path.ycbcr(finish(chroma_ratio(bilinear, window)))
+            } else if path.bilinear {
+                path.ycbcr(finish(raw.sites_bilinear(sample, y, &value)))
+            } else {
+                let sites = raw.sites(sample, y);
+                path.ycbcr(finish([0, 1, 2].map(|c| value(c, sites[c]))))
+            }
         });
-        line.extend_from_slice(&[
-            byte(a[0]),
-            byte(b[0]),
-            byte((a[1] + b[1] + 1) >> 1),
-            byte((a[2] + b[2] + 1) >> 1),
-        ]);
+        // The 4:2:2 pack: the pair shares Cb/Cr. Without the group 13 wrapper the packed
+        // chroma is the average of the two pixels' chroma; with it the law runs on the
+        // pixels' YCbCr ([`PairLaw`]).
+        let (y0, y1, cb, cr) = match group13 {
+            None => (a[0], b[0], (a[1] + b[1] + 1) >> 1, (a[2] + b[2] + 1) >> 1),
+            Some(group) => {
+                let shared = [(a[1] + b[1] + 1) >> 1, (a[2] + b[2] + 1) >> 1];
+                let [a, b] = match group.pair {
+                    PairLaw::Own => [group.apply(a), group.apply(b)],
+                    PairLaw::SharedAverage | PairLaw::SharedFirst => [
+                        group.apply([a[0], shared[0], shared[1]]),
+                        group.apply([b[0], shared[0], shared[1]]),
+                    ],
+                };
+                let chroma = match group.pair {
+                    PairLaw::SharedFirst => (a[1], a[2]),
+                    PairLaw::Own | PairLaw::SharedAverage => {
+                        ((a[1] + b[1] + 1) >> 1, (a[2] + b[2] + 1) >> 1)
+                    }
+                };
+                (a[0], b[0], chroma.0, chroma.1)
+            }
+        };
+        line.extend_from_slice(&[byte(y0), byte(y1), byte(cb), byte(cr)]);
     }
     line
 }
@@ -1354,16 +1933,169 @@ mod tests {
 
     #[test]
     fn xt50_e_matches_the_calibrated_linear_and_clips_after_e() {
+        // Session 45l/45m: with the lens-shading field in the law E is 0.58, the v2-gray fit's
+        // own exposure (the field's mean is 1.108; 0.63 absorbed it).
+        assert_eq!(XT50_CARD_RAW_LEVEL_GAIN, 0.58);
         let levels = linear_levels(&xtrans::Response::xt5(XT50_CARD_RAW_EXPOSURE));
-        assert_eq!(levels[1][12000], 14283);
-        assert_eq!(levels[1][8192], 9328);
-        assert_eq!(levels[1][13610], 16379);
+        assert_eq!(levels[1][12000], 13581);
+        assert_eq!(levels[1][8192], 8869);
+        assert_eq!(levels[1][14264], 16382);
+        assert_eq!(levels[1][14265], 16383);
         assert_eq!(levels[1][16383], 16383);
         // The default profile keeps the Session 41 2.2 gain.
         let default = linear_levels(&xtrans::Response::xt5(CARD_RAW_EXPOSURE));
         assert_eq!(default[1][4096], 14418);
         assert_eq!(default[1][8192], 16383);
         assert_ne!(default[1][12000], levels[1][12000]);
+        // The unclamped table of the shading stage (exposure 1.0): `lin_raw`, no clip and no
+        // rounding: the green sample at 12000 is 10976 * 16383 / 7679.5 = 23415.56, above FULL,
+        // and raw 16383 reaches 32766.
+        let unclipped = linear_levels_unclipped(&xtrans::Response::xt5(1.0));
+        assert!((unclipped[1][12000] - 23415.56).abs() < 0.01);
+        assert!((unclipped[1][16383] - 32766.0).abs() < 0.01);
+        assert!((unclipped[1][1024]).abs() < 1e-9);
+        // Red and blue collect less light than green (gains 302/647, 302/460), so their
+        // linear levels are larger: red > blue > green.
+        assert!(unclipped[0][12000] > unclipped[2][12000]);
+        assert!(unclipped[2][12000] > unclipped[1][12000]);
+    }
+
+    /// The lens-shading field of the gated profile: `exp(c1 u + c2 v + c3 u^2 + c4 v^2 + c5 uv)`
+    /// on the sensor frame, 1.000 at the centre and ~1.33-1.36 at the corners (worker L's
+    /// Session 45l fit: mean 1.108, corners ~1.36), monotone outwards, and the stage's gain is
+    /// the field over the exposure (`E` at the centre).
+    #[test]
+    fn xt50_shading_field_is_the_fitted_peripheral_illumination() {
+        let field = Shading::xt50(7752, 5184);
+        assert_eq!(field.c, [0.0021, -0.0002, 0.2760, 0.0205, -0.0086]);
+        assert_eq!(field.c, XT50_CARD_RAW_SHADING);
+        assert_eq!(field.half, [3876.0, 2592.0]);
+        assert_eq!(field.exposure, XT50_CARD_RAW_EXPOSURE);
+        assert_eq!(field.at(3876, 2592), 1.0, "the centre is unity");
+        // The four corners of the 7752 x 5184 sensor frame.
+        for (x, y, expected) in [
+            (0usize, 0usize, 1.3311),
+            (7751, 0, 1.3597),
+            (0, 5183, 1.3536),
+            (7751, 5183, 1.3360),
+        ] {
+            let shade = field.at(x, y);
+            assert!((shade - expected).abs() < 5e-4, "({x}, {y}) {shade}");
+            assert!((1.27..1.40).contains(&shade), "({x}, {y}) {shade}");
+        }
+        // Monotone outwards from the centre along the diagonal to the bottom-right corner.
+        let mut last = 1.0;
+        for step in 1..=16 {
+            let shade = field.at(3876 + 3875 * step / 16, 2592 + 2591 * step / 16);
+            assert!(shade > last, "step {step}: {shade} <= {last}");
+            last = shade;
+        }
+        // The stage's gain carries the exposure: E at the centre, field * E at a corner.
+        assert!((field.gain(3876, 2592) - XT50_CARD_RAW_LEVEL_GAIN).abs() < 1e-12);
+        assert!((field.gain(0, 0) - 1.3311 * XT50_CARD_RAW_LEVEL_GAIN).abs() < 5e-4);
+        // The field depends only on the normalised position: a smaller frame has the same
+        // centre and corner values (u = v = -1 at pixel (0, 0)).
+        let small = Shading::xt50(24, 12);
+        assert_eq!(small.at(0, 0), field.at(0, 0));
+        assert_eq!(small.at(12, 6), 1.0);
+    }
+
+    /// The shading stage is opt-in: the default profile, the declared law and a path built from
+    /// the gated profile's own words without `with_shading` keep `shading: None` and the
+    /// described path names the field when it is on.
+    #[test]
+    fn xt50_shading_stage_is_opt_in_and_reported() {
+        let plain = path(&stock());
+        assert!(plain.shading.is_none());
+        assert!(plain.is_declared());
+        assert!(!plain.describe().contains("lens shading"));
+        let bilinear = plain.clone().with_bilinear().with_chroma_ratio();
+        assert!(bilinear.shading.is_none());
+        assert!(!bilinear.describe().contains("lens shading"));
+        let shaded = bilinear.clone().with_shading(Shading::xt50(7752, 5184));
+        assert!(shaded.shading.is_some());
+        assert_ne!(shaded, bilinear);
+        assert!(!shaded.is_declared());
+        let described = shaded.describe();
+        assert!(
+            described.contains("lens shading field (E 0.58, centre 1.000, corner 1.331"),
+            "{described}"
+        );
+        // A path from the firmware words never has a shading field: only the gated profile's
+        // builder adds it.
+        let words = group13_words();
+        let get = |o: u64| words.get(&o).copied().unwrap_or(0);
+        assert!(path(&words).with_gain_row(get).shading.is_none());
+    }
+
+    /// The field and the exposure scale the unclamped linear level and the clip comes after
+    /// both: `level = clip(round(lin_raw * shade * E), 0, 16383)`. Measured on a flat 24 x 12
+    /// RAW at 11000 (green `lin_raw` 21282.1): the centre pixel (12, 6) keeps its exposed level
+    /// 12344 (a table clipped at exposure 1.0 could give at most 16383 * 0.58 = 9502) and the
+    /// corner (0, 0) clips at 16383 (21282.1 * 1.3311 * 0.58 = 16431).
+    #[test]
+    fn lens_shading_scales_the_linear_level_before_the_clip() {
+        let (width, lines, pitch) = (24usize, 12usize, 64usize);
+        let mut bytes = vec![0u8; pitch * lines];
+        for chunk in bytes
+            .chunks_mut(pitch)
+            .take(lines)
+            .flat_map(|row| row[..2 * width].chunks_exact_mut(2))
+        {
+            chunk.copy_from_slice(&11000u16.to_le_bytes());
+        }
+        let raw = xtrans::Raw::new(&bytes, pitch, width, lines, (0, 0)).unwrap();
+        let linear = linear_levels_unclipped(&xtrans::Response::xt5(1.0));
+        let field = Shading::xt50(width, lines);
+        let shaded = path(&stock()).with_shading(field);
+        // The 14-bit level of each channel of the pixel at sample x of line y (the frame is
+        // flat, so every stencil site - and the whole-tile border fold - is sample 11000).
+        let level = |x: usize, y: usize, c: usize| -> u16 {
+            (linear[c][11000] * field.gain(x, y))
+                .round()
+                .clamp(0., f64::from(FULL)) as u16
+        };
+        let green = |x: usize, y: usize| level(x, y, 1);
+        assert_eq!(green(12, 6), 12344, "the centre keeps the exposed level");
+        assert_eq!(
+            green(0, 0),
+            16383,
+            "the corner clips after field and exposure"
+        );
+        assert_ne!(green(0, 0), 12649, "not an exposure-1.0-clipped table");
+        assert_ne!(green(12, 6), 9502, "no pre-clip of lin_raw");
+        // One step of v off the centre: the field is 1.000603 there (c2 v + c4 v^2).
+        assert_eq!(green(12, 5), 12351);
+
+        // The developed line is the colour path of those levels (the plain nearest law, the
+        // stock path).
+        let byte = |v: i32| v.clamp(0, 255) as u8;
+        for y in [0usize, 6] {
+            let line = develop_422_line_unclipped(&raw, &shaded, &linear, y, width, |x| x);
+            for pair in 0..width / 2 {
+                let [x0, x1] = [2 * pair, 2 * pair + 1];
+                let a = shaded.ycbcr(std::array::from_fn(|c| level(x0, y, c)));
+                let b = shaded.ycbcr(std::array::from_fn(|c| level(x1, y, c)));
+                assert_eq!(
+                    line[4 * pair..4 * pair + 4],
+                    [
+                        byte(a[0]),
+                        byte(b[0]),
+                        byte((a[1] + b[1] + 1) >> 1),
+                        byte((a[2] + b[2] + 1) >> 1)
+                    ],
+                    "line {y} pair {pair}"
+                );
+            }
+        }
+        // Without the stage the same unclipped table (at the profile's exposure in a round
+        // table) is the plain path: the shading fields differ on the corner pixel.
+        let plain = path(&stock());
+        let unshaded = develop_422_line_unclipped(&raw, &plain, &linear, 0, width, |x| x);
+        assert_ne!(
+            unshaded,
+            develop_422_line_unclipped(&raw, &shaded, &linear, 0, width, |x| x)
+        );
     }
 
     #[test]
@@ -1427,5 +2159,560 @@ mod tests {
         .expect("zero pointer table fallback");
         assert_eq!(fallback, decoded);
         assert!(first_set_lut(get, |_, _| None).is_none());
+    }
+
+    #[test]
+    fn bilinear_develop_is_opt_in_and_matches_the_nearest_law_on_a_flat_patch() {
+        let (width, lines, pitch) = (24, 12, 64);
+        let flat = [200u8, 100, 30].repeat(width);
+        let mut bytes = vec![0u8; pitch * lines];
+        for y in 0..lines {
+            xtrans::mosaic_line(&flat, y, &mut bytes[y * pitch..y * pitch + 2 * width]);
+        }
+        let raw = xtrans::Raw::new(&bytes, pitch, width, lines, (0, 0)).unwrap();
+        let levels = linear_levels(&xtrans::Response::NEUTRAL);
+        let plain = path(&stock());
+        let bilinear = plain.clone().with_bilinear();
+        assert!(!plain.bilinear);
+        assert!(bilinear.bilinear);
+        assert!(plain.is_declared());
+        assert!(!bilinear.is_declared());
+        assert!(bilinear.describe().contains("bilinear demosaic"));
+        assert!(!plain.describe().contains("bilinear"));
+        // A flat colour interpolates to itself exactly: both samplers agree.
+        assert_eq!(
+            develop_422_line(&raw, &plain, &levels, 5, 8, |x| x),
+            develop_422_line(&raw, &bilinear, &levels, 5, 8, |x| x)
+        );
+    }
+
+    #[test]
+    fn bilinear_develop_mixes_the_same_colour_sites_across_a_vertical_edge() {
+        let (width, lines, pitch) = (24, 12, 64);
+        let (left, right) = ([200u8, 100, 30], [20u8, 240, 110]);
+        let mut picture = vec![0u8; 3 * width];
+        for x in 0..width {
+            let colour = if x < 12 { left } else { right };
+            picture[3 * x..3 * x + 3].copy_from_slice(&colour);
+        }
+        let mut bytes = vec![0u8; pitch * lines];
+        for y in 0..lines {
+            xtrans::mosaic_line(&picture, y, &mut bytes[y * pitch..y * pitch + 2 * width]);
+        }
+        let raw = xtrans::Raw::new(&bytes, pitch, width, lines, (0, 0)).unwrap();
+        let levels = linear_levels(&xtrans::Response::NEUTRAL);
+        let plain = path(&stock());
+        let bilinear = plain.clone().with_bilinear();
+        let nearest = develop_422_line(&raw, &plain, &levels, 5, 16, |x| x);
+        let sampled = develop_422_line(&raw, &bilinear, &levels, 5, 16, |x| x);
+
+        // Pixels 10..13 straddle the edge at 12; the frames away from it (pixels 0..9 and
+        // 14..15) develop to their own colour through both samplers.
+        assert_eq!(nearest[0..4], sampled[0..4], "left frame");
+        assert_eq!(nearest[28..32], sampled[28..32], "right frame");
+        assert_ne!(nearest[20..28], sampled[20..28], "the edge pairs mix");
+
+        // The bilinear line is exactly the colour path of the weighted linear levels of the
+        // stencil's same-colour sites.
+        let byte = |v: i32| v.clamp(0, 255) as u8;
+        let linear = |x: usize, c: usize| -> u16 {
+            let sum: f64 = xtrans::bilinear_stencil((0, 0), x, 5, c)
+                .iter()
+                .map(|&(dy, dx, w)| {
+                    let sample = raw.sample_at((x as i64 + dx) as usize, (5i64 + dy) as usize);
+                    w * f64::from(levels[c][usize::from(sample)])
+                })
+                .sum();
+            sum.round().clamp(0., f64::from(FULL)) as u16
+        };
+        let expected: Vec<u8> = (0..8)
+            .flat_map(|pair| {
+                let [a, b] =
+                    [0, 1].map(|i| plain.ycbcr(std::array::from_fn(|c| linear(2 * pair + i, c))));
+                [
+                    byte(a[0]),
+                    byte(b[0]),
+                    byte((a[1] + b[1] + 1) >> 1),
+                    byte((a[2] + b[2] + 1) >> 1),
+                ]
+            })
+            .collect();
+        assert_eq!(sampled, expected);
+        assert!(sampled.iter().any(|v| *v != 0));
+    }
+
+    /// The 62 words of the film-1/4 develop pass of the X-T50 1.32 emulator RAM
+    /// (`0xffd0b500..0xffd0b5f4`, offsets from `0xffd02000`), as read during the develop
+    /// (`s45d-01-group13-ram.json`): enable A 1, enable B 1, M1/M2 BT.601, M3, curve A (list
+    /// id 12) and curve B (id 13).
+    const GROUP13_FILM1: [u32; 62] = [
+        0x00000001, 0x00000400, 0x0000059c, 0x1ea00400, 0x00001d25, 0x07170400, 0x00000000,
+        0x02590132, 0x00000075, 0x1ead1f53, 0x00000200, 0x1e530200, 0x00001fad, 0x45577665,
+        0x00000033, 0x000e0000, 0x0025000f, 0x00d3005a, 0x0275019c, 0x04f4036b, 0x0c2b07dc,
+        0x17f6120d, 0x28891f5c, 0x2d372ad2, 0x32362fb6, 0x378834d2, 0x3a4638e4, 0x3c643bb0,
+        0x3dd33d1c, 0x3f483e8a, 0x00003fff, 0x00000000, 0x00000000, 0x00003fff, 0x1e680598,
+        0x00000000, 0x04000000, 0x00000000, 0x1fd40000, 0x0000042c, 0x76665433, 0x00000066,
+        0x04e00000, 0x086a06c4, 0x0b4c0a10, 0x0ea10c6a, 0x11bf103f, 0x16e214ae, 0x1cc918de,
+        0x22601fb9, 0x274524ff, 0x2b6d2959, 0x2f102d4d, 0x3591329c, 0x39c2385f, 0x3c583b13,
+        0x3ed43d9c, 0x00003fff, 0x00000000, 0x00000000, 0x00003fff, 0x00000001,
+    ];
+
+    /// A word map holding the film-1 group 13 words at `0xffd02000` offsets `0x9500..0x95f4`.
+    fn group13_words() -> BTreeMap<u64, u32> {
+        GROUP13_FILM1
+            .iter()
+            .enumerate()
+            .map(|(i, value)| (GROUP13_ENABLE_A + 4 * i as u64, *value))
+            .collect()
+    }
+
+    #[test]
+    fn chroma_ratio_refines_a_colour_ratio_against_the_bilinear_luma() {
+        // The law itself: the luma is kept, the colour ratio is the window's.
+        let bilinear = [300.0, 200.0, 100.0];
+        let window = [320.0, 210.0, 120.0];
+        let luma = |rgb: [f64; 3]| (rgb[0] + 2.0 * rgb[1] + rgb[2]) / 4.0;
+        let out = chroma_ratio(bilinear, window);
+        assert!((luma(out) - luma(bilinear)).abs() < 1e-9, "luma kept");
+        for c in 0..3 {
+            assert!(
+                (out[c] - luma(bilinear) * window[c] / luma(window)).abs() < 1e-9,
+                "channel {c}"
+            );
+        }
+        assert!(out[0] > out[2], "the window's warm ratio is kept");
+        // A neutral window is neutral at the bilinear luma.
+        let neutral = chroma_ratio([300.0, 200.0, 100.0], [150.0, 150.0, 150.0]);
+        assert_eq!(neutral, [200.0, 200.0, 200.0]);
+        // A black window keeps the bilinear channels (no division by zero).
+        assert_eq!(chroma_ratio(bilinear, [0.0; 3]), bilinear);
+        // Clamped to the 14-bit range: a red window at the bilinear luma of 16383 would be
+        // 16383 * 16383 / 12287.25 = 21843 in red, and 0 in blue.
+        let bright = chroma_ratio([16383.0, 16383.0, 16383.0], [16383.0, 16383.0, 0.0]);
+        assert_eq!(bright, [16383.0, 16383.0, 0.0]);
+
+        // Opt-in: the plain and the bilinear path are untouched.
+        let plain = path(&stock());
+        assert!(!plain.chroma_ratio);
+        assert!(plain.is_declared());
+        let bilinear = plain.clone().with_bilinear();
+        let refined = bilinear.clone().with_chroma_ratio();
+        assert!(refined.chroma_ratio && refined.bilinear);
+        assert!(!bilinear.describe().contains("colour-ratio"));
+        assert!(
+            refined
+                .describe()
+                .contains("colour-ratio chroma (radius 4)")
+        );
+        assert!(!refined.is_declared());
+    }
+
+    #[test]
+    fn chroma_ratio_develop_smooths_the_colour_of_a_red_boarder_and_keeps_its_luma() {
+        // A 24 x 12 RAW: green everywhere except a red block in the middle of the frame.
+        let (width, lines, pitch) = (24usize, 12usize, 64usize);
+        let picture: Vec<u8> = (0..width)
+            .flat_map(|x| {
+                let colour = if (8..16).contains(&x) {
+                    [220u8, 40, 30]
+                } else {
+                    [90u8, 120, 60]
+                };
+                colour
+            })
+            .collect();
+        let mut bytes = vec![0u8; pitch * lines];
+        for y in 0..lines {
+            xtrans::mosaic_line(&picture, y, &mut bytes[y * pitch..y * pitch + 2 * width]);
+        }
+        let raw = xtrans::Raw::new(&bytes, pitch, width, lines, (0, 0)).unwrap();
+        let levels = linear_levels(&xtrans::Response::NEUTRAL);
+        let plain = path(&stock());
+        let bilinear = plain.clone().with_bilinear();
+        let refined = bilinear.clone().with_chroma_ratio();
+        let base = develop_422_line(&raw, &bilinear, &levels, 5, 16, |x| x);
+        let ratio = develop_422_line(&raw, &refined, &levels, 5, 16, |x| x);
+        // The step's chroma is smoothed: the pairs inside the block and just outside it move.
+        assert_ne!(
+            base, ratio,
+            "the colour ratio is smoothed across the block edge"
+        );
+
+        // The expected line: the colour path of the ratio-refined linear channels.
+        let byte = |v: i32| v.clamp(0, 255) as u8;
+        let value = |c: usize, sample: u16| f64::from(levels[c][usize::from(sample)]);
+        let expected: Vec<u8> = (0..8)
+            .flat_map(|pair| {
+                let [a, b] = [0, 1].map(|i| {
+                    let x = 2 * pair + i;
+                    let bilinear = raw.sites_bilinear(x, 5, value);
+                    let window = raw.sites_window(x, 5, CHROMA_RATIO_RADIUS, value);
+                    let rgb: [u16; 3] = chroma_ratio(bilinear, window).map(|v| v.round() as u16);
+                    plain.ycbcr(rgb)
+                });
+                [
+                    byte(a[0]),
+                    byte(b[0]),
+                    byte((a[1] + b[1] + 1) >> 1),
+                    byte((a[2] + b[2] + 1) >> 1),
+                ]
+            })
+            .collect();
+        assert_eq!(ratio, expected);
+        // The default path (nearest) ignores the option.
+        let nearest = develop_422_line(
+            &raw,
+            &plain.clone().with_chroma_ratio(),
+            &levels,
+            5,
+            16,
+            |x| x,
+        );
+        assert_eq!(
+            nearest,
+            develop_422_line(&raw, &plain, &levels, 5, 16, |x| x)
+        );
+    }
+
+    /// The group-4 luma-filter words of the film-12 (ACROS) develop pass: the header
+    /// `0xffd07100` (bit 8 set) and the 8 kernel words `0xffd07214..0xffd07230`, offsets from
+    /// `0xffd02000` (`/home/phi/logs/s45j-09-grp4.log`, Session 45j).
+    const ACROS_LUMA_KERNEL: [u32; 8] = [
+        0x0094_0298,
+        0x0799_0021,
+        0x0010_07e9,
+        0x000c_0037,
+        0x0005_07f7,
+        0x07fc_07ed,
+        0x07fe_0003,
+        0x0000_0001,
+    ];
+
+    fn acros_luma_words() -> BTreeMap<u64, u32> {
+        let mut words = BTreeMap::from([(LUMA_FILTER_ENABLE, 0x3011_5115)]);
+        for (i, value) in ACROS_LUMA_KERNEL.iter().enumerate() {
+            words.insert(LUMA_FILTER_KERNEL + 4 * i as u64, *value);
+        }
+        words
+    }
+
+    #[test]
+    fn luma_filter_decodes_the_acros_kernel() {
+        let words = acros_luma_words();
+        let get = |o: u64| words.get(&o).copied().unwrap_or(0);
+        let filter = LumaFilter::from_words(get).expect("enable bit 8 is set");
+        assert_eq!(
+            filter.taps,
+            [
+                664, 148, 33, -103, -23, 16, 55, 12, -9, 5, -19, -4, 3, -2, 1
+            ]
+        );
+        assert_eq!(filter.sum(), 1024);
+        // The 9 x 9 kernel is the octant symmetry of the 15 taps.
+        for dy in -4..=4i32 {
+            for dx in -4..=4i32 {
+                let key = (dy.abs().min(dx.abs()), dy.abs().max(dx.abs()));
+                let index = LUMA_OCTANT.iter().position(|o| *o == key).unwrap();
+                assert_eq!(
+                    filter.kernel[((dy + 4) * 9 + dx + 4) as usize],
+                    filter.taps[index],
+                    "offset ({dy}, {dx})"
+                );
+            }
+        }
+        // Opt-in: an unrequested path and the declared law are untouched.
+        let plain = path(&stock());
+        assert!(plain.luma_filter.is_none());
+        assert!(plain.is_declared());
+        assert!(!plain.describe().contains("luma filter"));
+        let wired = path(&stock()).with_luma_filter(get);
+        assert!(wired.luma_filter.is_some());
+        assert!(!wired.is_declared());
+        assert!(
+            wired
+                .describe()
+                .contains("9x9 luma filter (kernel sum 1024)")
+        );
+    }
+
+    #[test]
+    fn luma_filter_is_off_when_the_enable_is_clear_or_the_kernel_is_the_identity() {
+        // The colour films' group-4 header (0x30111415 film-1/4, 0x30115415 film-9/11) has
+        // bit 8 clear: no stage, even though the kernel word holds the identity 0x3ff.
+        for header in [0x3011_1415u32, 0x3011_5415] {
+            let mut words = acros_luma_words();
+            words.insert(LUMA_FILTER_ENABLE, header);
+            let get = |o: u64| words.get(&o).copied().unwrap_or(0);
+            assert!(LumaFilter::from_words(get).is_none(), "{header:#x}");
+        }
+        // The identity kernel (0x3ff, 0, ..) with the enable set is inert too.
+        let mut words = acros_luma_words();
+        for i in 0..8u64 {
+            words.insert(LUMA_FILTER_KERNEL + 4 * i, 0);
+        }
+        words.insert(LUMA_FILTER_KERNEL, 0x3ff);
+        let get = |o: u64| words.get(&o).copied().unwrap_or(0);
+        assert!(LumaFilter::from_words(get).is_none());
+        // An all-zero block (no run programs it) and a zero kernel are inert.
+        assert!(LumaFilter::from_words(|_| 0).is_none());
+        let mut zero = BTreeMap::new();
+        zero.insert(LUMA_FILTER_ENABLE, 0x3011_5115);
+        let get = |o: u64| zero.get(&o).copied().unwrap_or(0);
+        assert!(LumaFilter::from_words(get).is_none());
+        let off = path(&stock()).with_luma_filter(|_| 0);
+        assert!(off.luma_filter.is_none());
+        assert!(off.is_declared());
+    }
+
+    #[test]
+    fn luma_filter_matches_the_worked_convolution() {
+        let words = acros_luma_words();
+        let get = |o: u64| words.get(&o).copied().unwrap_or(0);
+        let filter = LumaFilter::from_words(get).unwrap();
+        // A 9 x 9 plane at 100 with the centre pixel at 200: every pixel is
+        // (100 * 1024 + 100 * tap + 420) >> 10 for the tap of its offset from the centre.
+        let (width, height) = (9usize, 9usize);
+        let mut plane = vec![100u8; width * height];
+        plane[4 * width + 4] = 200;
+        let expect = |tap: i32| ((100 * 1024 + 100 * tap + 420) >> 10) as u8;
+        for (x, y, tap) in [
+            (4usize, 4usize, 664i32),
+            (5, 4, 148),
+            (4, 5, 148),
+            (6, 6, 16),
+            (7, 4, 55),
+            (0, 4, -19),
+            (0, 0, 1),
+        ] {
+            assert_eq!(
+                filter.at(&plane, width, height, x, y),
+                expect(tap),
+                "({x}, {y})"
+            );
+        }
+        assert_eq!(filter.at(&plane, width, height, 4, 4), 165);
+        assert_eq!(filter.at(&plane, width, height, 0, 4), 98);
+        // plane() applies the same law at every pixel.
+        let filtered = filter.plane(&plane, width, height);
+        for y in 0..height {
+            for x in 0..width {
+                assert_eq!(
+                    filtered[y * width + x],
+                    filter.at(&plane, width, height, x, y)
+                );
+            }
+        }
+        // Edges replicate: a flat plane is unchanged at the border as in the interior (the
+        // kernel sums to 1024), and black and white stay in range.
+        let flat = vec![100u8; 25];
+        assert!(filter.plane(&flat, 5, 5).iter().all(|v| *v == 100));
+        assert_eq!(filter.at(&vec![0u8; 25], 5, 5, 0, 0), 0);
+        assert_eq!(filter.at(&vec![255u8; 25], 5, 5, 4, 4), 255);
+    }
+
+    #[test]
+    fn group13_decodes_the_film1_develop_vector() {
+        let words = group13_words();
+        let get = |o: u64| words.get(&o).copied().unwrap_or(0);
+        let group = Group13::from_words(get, PairLaw::Own).expect("enable A is set");
+        assert!(group.enable_a && group.enable_b);
+        assert!(group.enabled());
+        assert_eq!(
+            group.to_rgb,
+            [[1024, 0, 1436], [1024, -352, -731], [1024, 1815, 0]]
+        );
+        assert_eq!(group.to_ycbcr, BT601);
+        assert_eq!(
+            group.matrix,
+            [[1432, -408, 0], [0, 1024, 0], [0, -44, 1068]]
+        );
+        assert_eq!(group.curve_a.as_deref().map(|c| c.len()), Some(0x4000));
+        assert_eq!(group.curve_b.as_deref().map(|c| c.len()), Some(0x4000));
+        // Curve A (id 12, ~gamma 2.2) and curve B (id 13, the PROVIA widths).
+        let (a, b) = (
+            group.curve_a.as_ref().unwrap(),
+            group.curve_b.as_ref().unwrap(),
+        );
+        assert_eq!(
+            [0usize, 64, 1024, 4096, 8192, 12288, 16320].map(|i| i32::from(a[i])),
+            [0, 2, 37, 752, 3492, 8616, 16246]
+        );
+        assert_eq!(
+            [0usize, 64, 1024, 4096, 8192, 12288, 16320].map(|i| i32::from(b[i])),
+            [0, 939, 4543, 8800, 12048, 14431, 16354]
+        );
+        // Opt-in: an unrequested path and the declared law are untouched.
+        let plain = path(&stock());
+        assert!(plain.group13.is_none());
+        assert!(!plain.describe().contains("group 13"));
+        let wired = path(&stock()).with_group13(get);
+        let group = wired.group13.as_ref().expect("decoded stage");
+        assert_eq!(group.pair, PairLaw::SharedAverage);
+        assert!(wired.describe().contains("group 13 wrapper (enable A true"));
+    }
+
+    #[test]
+    fn group13_is_off_when_enable_a_is_clear_or_the_words_are_zero() {
+        // All-zero words (the film-9/11/12 develop passes): no stage, declared law kept.
+        let empty = path(&BTreeMap::new()).with_group13(|_| 0);
+        assert!(empty.group13.is_none());
+        assert!(empty.is_declared());
+        // The film-1 vector with enable A cleared is the same inert state.
+        let mut words = group13_words();
+        words.insert(GROUP13_ENABLE_A, 0);
+        let get = |o: u64| words.get(&o).copied().unwrap_or(0);
+        let off = path(&stock()).with_group13(get);
+        assert!(off.group13.is_none());
+        assert!(off.is_declared());
+        // Enable A set: the stage is live and the path is no longer the declared law.
+        let on = path(&stock()).with_group13(|o| group13_words().get(&o).copied().unwrap_or(0));
+        assert!(on.group13.is_some());
+        assert!(!on.is_declared());
+    }
+
+    #[test]
+    fn group13_law_matches_the_decoded_samples() {
+        let words = group13_words();
+        let get = |o: u64| words.get(&o).copied().unwrap_or(0);
+        let group = Group13::from_words(get, PairLaw::Own).unwrap();
+        // Reference values from the offline numpy replica of the decoded law
+        // (`wsl/s45d_02_law_ref.py`); neutral grey stays neutral, the toe darkens.
+        let samples: [([i32; 3], [i32; 3], [i32; 3]); 7] = [
+            ([128, 128, 128], [128, 128, 128], [55, 128, 128]),
+            ([40, 128, 128], [34, 128, 128], [4, 128, 128]),
+            ([200, 128, 128], [202, 128, 128], [148, 128, 128]),
+            ([100, 160, 90], [86, 170, 66], [35, 158, 103]),
+            ([180, 80, 200], [173, 81, 187], [122, 74, 223]),
+            ([16, 128, 128], [8, 128, 128], [1, 128, 128]),
+            ([240, 140, 120], [238, 138, 118], [219, 149, 108]),
+        ];
+        for (input, both, no_b) in samples {
+            assert_eq!(group.apply(input), both, "A->M3->B at {input:?}");
+        }
+        // Enable B clear (the film-12 PostYC vector): curve B is skipped.
+        let mut words = group13_words();
+        words.insert(GROUP13_ENABLE_B, 0);
+        let get = |o: u64| words.get(&o).copied().unwrap_or(0);
+        let group = Group13::from_words(get, PairLaw::Own).unwrap();
+        assert!(!group.enable_b && group.curve_b.is_none());
+        for (input, _, no_b) in samples {
+            assert_eq!(group.apply(input), no_b, "A->M3 at {input:?}");
+        }
+    }
+
+    #[test]
+    fn group13_identity_curves_and_matrices_leave_the_pixel_unchanged() {
+        // Enable A with the identity M3 and both point lists zero: the curves fall back to
+        // the identity, and M1/M2 are the BT.601 pair, so the law is a round trip.
+        let mut words = BTreeMap::new();
+        words.insert(GROUP13_ENABLE_A, 1);
+        words.insert(GROUP13_ENABLE_B, 1);
+        set_matrix(
+            &mut words,
+            GROUP13_TO_RGB,
+            [[1024, 0, 1436], [1024, -352, -731], [1024, 1815, 0]],
+        );
+        set_matrix(&mut words, GROUP13_TO_YCBCR, BT601);
+        set_matrix(
+            &mut words,
+            GROUP13_MATRIX,
+            [[0x400, 0, 0], [0, 0x400, 0], [0, 0, 0x400]],
+        );
+        let get = |o: u64| words.get(&o).copied().unwrap_or(0);
+        let group = Group13::from_words(get, PairLaw::Own).unwrap();
+        assert!(group.curve_a.is_none() && group.curve_b.is_none());
+        for input in [
+            [128, 128, 128],
+            [40, 128, 128],
+            [200, 128, 128],
+            [100, 160, 90],
+        ] {
+            let out = group.apply(input);
+            for c in 0..3 {
+                assert!(
+                    (out[c] - input[c]).abs() <= 2,
+                    "identity fallback at {input:?}: {out:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn group13_pair_law_packs_the_two_pixels_as_documented() {
+        // A vertical edge in the middle of a pixel pair: the pair's two pixels carry
+        // different chroma through the colour path.
+        let (width, lines, pitch) = (24, 12, 64);
+        let mut picture = vec![0u8; 3 * width];
+        for x in 0..width {
+            let colour = if x % 2 == 0 {
+                [220u8, 90, 40]
+            } else {
+                [40u8, 80, 220]
+            };
+            picture[3 * x..3 * x + 3].copy_from_slice(&colour);
+        }
+        let mut bytes = vec![0u8; pitch * lines];
+        for y in 0..lines {
+            xtrans::mosaic_line(&picture, y, &mut bytes[y * pitch..y * pitch + 2 * width]);
+        }
+        let raw = xtrans::Raw::new(&bytes, pitch, width, lines, (0, 0)).unwrap();
+        let levels = linear_levels(&xtrans::Response::NEUTRAL);
+        let words = group13_words();
+        let get = |o: u64| words.get(&o).copied().unwrap_or(0);
+        let base = path(&stock()).with_group13(get);
+        assert!(base.group13.is_some());
+        let with = |pair: PairLaw| {
+            let mut p = base.clone();
+            p.group13.as_mut().unwrap().pair = pair;
+            p
+        };
+        let own = develop_422_line(&raw, &with(PairLaw::Own), &levels, 5, 8, |x| x);
+        let shared_avg =
+            develop_422_line(&raw, &with(PairLaw::SharedAverage), &levels, 5, 8, |x| x);
+        let shared_first =
+            develop_422_line(&raw, &with(PairLaw::SharedFirst), &levels, 5, 8, |x| x);
+        // The three variants differ on a pair whose pixels have different chroma.
+        assert_ne!(own, shared_avg);
+        assert_ne!(own, shared_first);
+
+        // Recompute the pairs by hand from the colour path of each pixel.
+        let group = base.group13.as_ref().unwrap();
+        let byte = |v: i32| v.clamp(0, 255) as u8;
+        let pixel = |x: usize| {
+            let sites = raw.sites(x, 5);
+            base.ycbcr(std::array::from_fn(|c| levels[c][usize::from(sites[c])]))
+        };
+        let (a, b) = (pixel(0), pixel(1));
+        let shared = [(a[1] + b[1] + 1) >> 1, (a[2] + b[2] + 1) >> 1];
+        // Own: both pixels enter the law with their own chroma, packed chroma averaged.
+        let (ga, gb) = (group.apply(a), group.apply(b));
+        assert_eq!(
+            own[..4],
+            [
+                byte(ga[0]),
+                byte(gb[0]),
+                byte((ga[1] + gb[1] + 1) >> 1),
+                byte((ga[2] + gb[2] + 1) >> 1)
+            ]
+        );
+        // Shared: the pair's averaged chroma feeds both pixels; the first variant keeps the
+        // average chroma, the second the first pixel's.
+        let (sa, sb) = (
+            group.apply([a[0], shared[0], shared[1]]),
+            group.apply([b[0], shared[0], shared[1]]),
+        );
+        assert_eq!(
+            shared_avg[..4],
+            [
+                byte(sa[0]),
+                byte(sb[0]),
+                byte((sa[1] + sb[1] + 1) >> 1),
+                byte((sa[2] + sb[2] + 1) >> 1)
+            ]
+        );
+        assert_eq!(
+            shared_first[..4],
+            [byte(sa[0]), byte(sb[0]), byte(sa[1]), byte(sa[2])]
+        );
     }
 }
