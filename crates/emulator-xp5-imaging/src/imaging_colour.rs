@@ -116,12 +116,13 @@
 //! and the static `0xff960000` table bit for bit; the gated profile uses:
 //!
 //! * **New E.** The 14-bit linear level is `clip(round(lin_raw * E), 0, 16383)` with
-//!   `lin_raw = (raw - 1024) * 16383 / (XT5_GAIN[c] * 7679.5)` and `E = 0.58`
-//!   ([`XT50_CARD_RAW_LEVEL_GAIN`]). The existing [`linear_levels`] computes exactly this when
+//!   `lin_raw = (raw - 1024) * 16383 / (XT5_GAIN[c] * 7679.5)` and `E = 0.59`
+//!   ([`XT50_CARD_RAW_LEVEL_GAIN`]; 0.58 before the Session 46c selective-colour stage).
+//!   The existing [`linear_levels`] computes exactly this when
 //!   the response exposure is `1 / E` ([`XT50_CARD_RAW_EXPOSURE`]):
 //!   `linear(c, sample) = (sample - 1024) / (XT5_GAIN[c] * exposure * 7679.5) = lin_raw * E / 16383`,
-//!   and its `.clamp(0, 1) * FULL` clips at `FULL` **after** the E gain (raw above ~14265 for
-//!   green clips at E = 0.58, not at the X-T5 white raw 8704). On the five camera planes one global
+//!   and its `.clamp(0, 1) * FULL` clips at `FULL` **after** the E gain (raw above ~14040 for
+//!   green clips at E = 0.59, not at the X-T5 white raw 8704). On the five camera planes one global
 //!   `E = 0.62` gave mean Y error 3.70 vs 4.65 at 2.2 (the Session 43 per-film best was
 //!   0.557-0.646). **Session 45d refit:** with the group 13 wrapper in the law, the emulator
 //!   mean Y error of the five planes is 2.566 / 2.528 / 2.562 / 2.596 at `E` = 0.62 / 0.63 /
@@ -178,7 +179,10 @@
 //!   channels: `Cbar` is the uniform same-colour average of the radius-4 (9 x 9) window
 //!   ([`xtrans::Raw::sites_window`]), `Ybar` its luma `(Cbar_r + 2 Cbar_g + Cbar_b) / 4`, and
 //!   `Y` the pixel's own bilinear luma, so the colour ratio is smoothed while the luminance
-//!   stays the bilinear one. Opt-in on the bilinear path ([`ColourPath::with_chroma_ratio`]).
+//!   stays the bilinear one. The law clips only below at 0 (never above at `FULL`): the
+//!   shading/exposure gain scales the level before the gain row and the post-gain clip, so a
+//!   pre-gain `FULL` clamp capped highlights below the top curve (Session 47a fix).
+//!   Opt-in on the bilinear path ([`ColourPath::with_chroma_ratio`]).
 //!   Offline (Session 45j/45k) it lowers Cr mean abs error on every colour film (film-1
 //!   3.32 -> 2.41, film-4 1.48 -> 1.07, film-9 3.46 -> 2.55, film-11 1.27 -> 0.99) without the
 //!   X70 luminance filter's Y loss. **Emulator (Session 45k, the five planes on top of the
@@ -212,8 +216,13 @@
 //!   applied to the pass's final (pre-clamp) 8-bit YCbCr of each pixel: YCbCr -> RGB (M1 Q10,
 //!   chroma centred) -> clamp 0..255 -> `<< 6` -> curve A -> M3 (Q10, clamp 0..0x3fff) ->
 //!   curve B (skipped when enable B is clear) -> `(+32) >> 6` -> RGB -> YCbCr (M2 Q10). Both
-//!   curves use the standard XP5 31-point law ([`inputs`] / [`expand`]) and fall back to the
-//!   identity when all 31 points are zero. 4:2:2 pairs ([`PairLaw`]): the RIFP output is a
+//!   curves are the X100VI color-space block 34 stored curves 12/13: 31 control points in
+//!   ten cubic Bezier pieces (ten step fields, three control points a piece plus the shared
+//!   start; [`inputs`] / [`expand_bezier`]), and fall back to the identity when all 31
+//!   points are zero. Session 49: the X-T50 words match the X100VI/E5 block 34 curves word
+//!   for word and the X100VI-law cubic interpolation lowers film-1/4 and film-3 planes
+//!   (linear `expand` was the Session 45c approximation). 4:2:2 pairs ([`PairLaw`]): the
+//!   RIFP output is a
 //!   packed stream whose pair shares one Cb/Cr, so the pair's averaged chroma is the law's
 //!   input for both pixels and the packed chroma is the average of the two outputs
 //!   ([`PairLaw::SharedAverage`], measured best on the emulator planes at E = 0.63: film-1
@@ -247,7 +256,12 @@
 //!   film-12 2.42 / 0 / 0 / 58.60 -> **1.84** / 0 / 0 / 58.59: mean Y mean abs 2.524 -> **2.034**
 //!   (the offline bilinear replica predicted 1.918); Y bias +0.52 / -0.00 / -1.83 / -0.78 /
 //!   -1.02 against the offline +0.62 / +0.03 / -1.88 / -0.93 / -1.07 (the shared camY 128-160
-//!   mid-tone residual is gone). E = 0.585 on the emulator planes gives mean Y mean abs 2.046
+//!   mid-tone residual is gone). **Session 48 (worker D trace, worker F implementation):** the
+//!   firmware programs a focal/lens-dependent radial table at `0xffd0509c..0xffd050d0` (13
+//!   nodes at isotropic `r^2 = k / 12` of two Q11 curves averaged, 14th word a duplicate
+//!   corner node); the gated profile reads it through [`xt50_shading_table`] and evaluates
+//!   [`Shading::at`] on the radial table, falling back to the quadratic field when the words
+//!   are zero. E = 0.585 on the emulator planes gives mean Y mean abs 2.046
 //!   (per film 2.07 / 1.60 / 2.61 / 2.11 / 1.84, bias mean -0.44 against -0.62), so 0.58 is the
 //!   emulator's optimum too. Caveat: the field is fitted on luma, and the emulator's chroma
 //!   error rises slightly on film-1 / film-9 / film-11 (mean Cb 1.99 -> 2.07, mean Cr 1.33 ->
@@ -302,6 +316,63 @@
 //!   (1.57 / 2.53 / 0.87 / 36.43) are bit-identical (their header has bit 14 clear). The chroma
 //!   gain is larger than the offline prediction because the stage runs after the LUT, and the
 //!   luma is untouched to the byte on every film.
+//! * **Selective colour `0xffd08100..0xffd081a4` (Session 46c).** The 42-word block is the
+//!   X-T50's selective-colour register group and is enabled in the **film-1/4 develop pass
+//!   only** (the film-9/11/12 develop states are all zero; their `0x10002002` PostYC pass
+//!   carries the same vector, which is not the camera's `0xbb200000` reference plane and is
+//!   never applied). Its words decode byte for byte to the *X100VI ordinary combined profile
+//!   12* (Color Chrome weak + FX Blue strong, X100VI working codes): header
+//!   `-367,-176,0,-233,600,-600,0,0,0,720,-528,0`; rows 0/3/4/5 codes `17,160,250` primary
+//!   `0,-229,0,0` secondary `128,143,0,0`; rows 1/2 codes `160,224,250` primary `0,-1024,0,0`
+//!   secondary `256,896,0,0`; boundaries `47,83,156,194,347,286`; tint `512,512`; enable 1,
+//!   mode 1. Layout (offsets from `0xffd02000`): `0x6100` bit 0 enable; `0x6104` mode (1: the
+//!   node law); `0x6108..0x611c` twelve signed 13-bit header values (the six `(a, b)` chroma
+//!   planes, two a word); `0x6120..0x6134` six node rows' three code bytes each (the fourth
+//!   byte is zero); `0x6138..0x6164` the six rows' four signed 11-bit `primary` fields, two a
+//!   word; `0x6168..0x6194` the four 12-bit `secondary` fields; `0x6198..0x61a0` the six
+//!   boundaries in degrees, two a word; `0x61a4` the two tint halfwords. Reinterpretations:
+//!   the boundary words are in **degrees** (the law's hue unit is 1/64 degree), and the traced
+//!   list ends `347, 286`, the last two swapped against the X100VI DAT's ascending `286, 347`
+//!   — the six boundaries are sorted with each node's own row so that the block is a valid
+//!   node law (`color_chrome.c` `valid`); for profile 12 the two rows involved (4 and 5) are
+//!   the same Color Chrome row, so the result is the X100VI decode exactly. The law
+//!   ([`SelectiveColour`]) is the library's integer node law ported from `lib/color-chrome`
+//!   (`law.py` `node_planes` / `node_tables` / `apply`, `color_chrome.c` `node_entry` / `drop`
+//!   / `halves`): per 2 x 2 chroma bin at its centre (`u = 2 (Cb + 0.5 - 128)`), `A` =
+//!   `max(0, -((a, b) . (v, u)))` over the header's six planes in 1/1024 levels (the gray bin
+//!   `(128, 128)` is 0, not its bin centre), the hue `atan2(u, v)` from +Cr towards +Cb
+//!   through a 65-entry `atan(i / 64)` table picks the node pair and their rows mix linearly,
+//!   each node row gives its family (Color Chrome or FX Blue Weak shape) and Q8 scale
+//!   (`derive`: profile 12 is `[0, 1, 1, 0, 0, 0]` / `[256, 512, 512, 256, 256, 256]`), the
+//!   drop is `D = ((A2 * scale + round) >> (31 + even)) << even` (even for FX Blue),
+//!   `x = max(0, Y - A)`, `Y' = max(0, Y - ((Dc Gc(x) + Db Gb(x) + 128) >> 8))`; chroma is
+//!   never changed. Inert when the enable is clear, the mode is not 1, a node row is not a
+//!   scaled copy of the two X100VI Weak shapes, or the block is not a valid node-law
+//!   configuration. Opt-in ([`ColourPath::with_selective_colour`]) and wired into the gated
+//!   `xt50-132` card-RAW profile only; every other firmware and the default profile keep no
+//!   selective-colour stage. 4:2:2 pairs: the law takes the pair's shared chroma for both
+//!   pixels (the [`PairLaw::SharedAverage`] convention; it changes no chroma, so the packed
+//!   pair's chroma stays the average of the two inputs). Placement and order: on the develop
+//!   pass's **final** 8-bit YCbCr (after the film 3D LUT, where the group-13 wrapper sits) and
+//!   **before** the wrapper; the two are enabled for the same films (1/4), and on the five
+//!   planes at E 0.59 the selective-first order gives film-1 / film-4 Y mean abs 1.70 / 1.58
+//!   against 1.88 / 1.60 for wrapper-first (worker A's offline order 2.83 / 2.62 against 3.05
+//!   / 2.67 agrees). **E refit (Session 46c):** the stage darkens film-1/4, so
+//!   [`XT50_CARD_RAW_LEVEL_GAIN`] moves 0.58 -> **0.59**; emulator mean Y mean abs of the five
+//!   planes 2.010 / 1.984 / **1.974** / 1.986 / 2.012 / 2.114 / 2.266 at E 0.58 / 0.585 / 0.59
+//!   / 0.595 / 0.60 / 0.61 / 0.62 (film-1 1.79 / 1.74 / 1.70; film-4 1.69 / 1.62 / 1.58;
+//!   film-9 2.64 / 2.61 / 2.59; film-11 2.09 / 2.11 / 2.15; film-12 1.84 / 1.84 / 1.85), the
+//!   pre-stage optimum being 0.58 at 2.034. **Emulator (Session 46c, the five planes, Y / Cb /
+//!   Cr mean abs, Y bias, ident %, before -> after: the gated profile with the extra-colour
+//!   stage at E 0.58 -> with this stage at E 0.59)**: film-1 2.03 / 2.31 / 2.29 / +0.52 /
+//!   20.59 -> **1.70 / 2.18 / 2.21 / -0.59 / 24.27**; film-4 1.57 / 2.53 / 0.87 / -0.00 /
+//!   36.43 -> **1.58 / 2.55 / 0.86 / -0.75 / 34.74**; film-9 2.64 / 3.51 / 2.24 / -1.83 /
+//!   12.11 -> 2.59 / 3.57 / 2.29 / -1.45 / 11.93; film-11 2.09 / 1.48 / 0.94 / -0.78 / 25.98 ->
+//!   2.15 / 1.50 / 0.95 / -0.39 / 26.23; film-12 1.84 / 0 / 0 / -1.02 / 58.59 -> 1.85 / 0 / 0 /
+//!   -0.66 / 59.13. Mean Y mean abs 2.034 -> **1.974** (film-1 -0.33, film-4 flat; film-9/11/12
+//!   move only with the new E). The law moves the luma only, so it reduces the luma plane
+//!   error and leaves the chroma where it was; film-1's Cb / Cr fall 2.31 / 2.29 -> 2.18 /
+//!   2.21 through the new E.
 use fujimod_emulator_imaging::xtrans;
 use std::sync::{Arc, Mutex};
 
@@ -312,11 +383,14 @@ use std::sync::{Arc, Mutex};
 pub const CARD_RAW_EXPOSURE: f64 = 1.0 / CARD_RAW_LEVEL_GAIN;
 /// The camera's level gain of a card RAW before the programmed tone curve (`1/CARD_RAW_EXPOSURE`).
 pub const CARD_RAW_LEVEL_GAIN: f64 = 2.2;
-/// Calibrated X-T50 1.32 card-RAW level gain E with the 40-u16 gain row, the group 13 wrapper
-/// and the lens-shading field (Session 43 row fit; refitted in Session 45d with the wrapper,
-/// and in Session 45l/45m to 0.58 with the field, whose mean is 1.108 — the v2-gray fit's own
-/// exposure, and the free 6-parameter plane fit's a = 0.5808).
-pub const XT50_CARD_RAW_LEVEL_GAIN: f64 = 0.58;
+/// Calibrated X-T50 1.32 card-RAW level gain E with the 40-u16 gain row, the group 13 wrapper,
+/// the lens-shading field and the selective-colour stage (Session 43 row fit; refitted in
+/// Session 45d with the wrapper, and in Session 45l/45m to 0.58 with the field, whose mean is
+/// 1.108 — the v2-gray fit's own exposure, and the free 6-parameter plane fit's a = 0.5808 —
+/// and in Session 46c to **0.59** with the selective-colour stage, which darkens film-1 and
+/// film-4: emulator mean Y mean abs 2.010 / 1.984 / 1.974 / 1.986 / 2.012 / 2.114 / 2.266 at
+/// E 0.58 / 0.585 / 0.59 / 0.595 / 0.60 / 0.61 / 0.62).
+pub const XT50_CARD_RAW_LEVEL_GAIN: f64 = 0.59;
 /// Exposure (`1 / E`) that makes [`linear_levels`] produce `clip(round(lin_raw * E), 0, FULL)`.
 pub const XT50_CARD_RAW_EXPOSURE: f64 = 1.0 / XT50_CARD_RAW_LEVEL_GAIN;
 
@@ -326,18 +400,50 @@ pub const XT50_CARD_RAW_EXPOSURE: f64 = 1.0 / XT50_CARD_RAW_LEVEL_GAIN;
 /// (`(0.0024, -0.0002, 0.2339, 0.0196, -0.0088)`, these within 0.85-1.15x).
 pub const XT50_CARD_RAW_SHADING: [f64; 5] = [0.0021, -0.0002, 0.2760, 0.0205, -0.0086];
 
+/// RIFP word offset (from `0xffd02000`) of the firmware's focal/lens-dependent radial
+/// lens-shading table (`0xffd0509c`): 13 nodes of two interleaved Q11 curves, low half and
+/// high half of each 32-bit word, at isotropic `r^2 = k / 12` (k = 0..12) on the sensor
+/// frame; the 14th word at `+0x34` repeats the corner node (Session 48 worker D/F trace:
+/// 17.0, 25.1, 27.4, 44.0, 53.2 and 70.0 mm frames each program a distinct table, equal
+/// focal lengths byte-identical).
+pub const XT50_SHADING_TABLE: u64 = 0x309c;
+/// Number of radial nodes of [`XT50_SHADING_TABLE`] (`k = 0..12` at `r^2 = k / 12`).
+pub const XT50_SHADING_NODES: usize = 13;
+
+/// Parse the traced X-T50 radial lens-shading table ([`XT50_SHADING_TABLE`]) from the RIFP
+/// words `word` (offsets from `0xffd02000`): 13 words, low and high 16-bit halves the two
+/// Q11 curves, reduced to their scalar average `0.5 * (low + high) / 2048` per node (1.0 =
+/// 2048). `None` when every word is zero (a path/firmware that does not program the table).
+/// The two curves differ by ~5-20 % at the edge; no colour-channel, axis or spatial split
+/// matched the camera planes (Session 48 worker F), so their average is the field.
+pub fn xt50_shading_table(word: impl Fn(u64) -> u32) -> Option<[f64; XT50_SHADING_NODES]> {
+    let words: [u32; XT50_SHADING_NODES] =
+        std::array::from_fn(|k| word(XT50_SHADING_TABLE + 4 * k as u64));
+    if words.iter().all(|word| *word == 0) {
+        return None;
+    }
+    Some(std::array::from_fn(|k| {
+        let word = words[k];
+        (f64::from(word & 0xffff) + f64::from(word >> 16)) / (2.0 * 2048.0)
+    }))
+}
+
 /// The lens-shading (peripheral-illumination) field of the gated X-T50 card-RAW profile: a
-/// smooth multiplicative gain on the linear level of every RAW sample,
+/// smooth multiplicative gain on the linear level of every RAW sample. With no table
+/// ([`Shading::xt50`], the fallback for a path whose words do not carry
+/// [`XT50_SHADING_TABLE`]) it is the fitted quadratic field
 /// `shade(x, y) = exp(c1 u + c2 v + c3 u^2 + c4 v^2 + c5 u v)` with `u = (x - W/2) / (W/2)`,
-/// `v = (y - H/2) / (H/2)` on the sensor frame (`x` the sample column, `y` the line of the RAW
-/// input, `W` x `H` its size): 1.000 at the centre, 1.331 / 1.360 / 1.354 / 1.336 at the
-/// corners, mean 1.108. The camera applies it to the RAW-derived linear before its tone curve;
-/// with the stage on, the developed 14-bit level of a sample is
+/// `v = (y - H/2) / (H/2)` on the sensor frame: 1.000 at the centre, 1.331 / 1.360 / 1.354 /
+/// 1.336 at the corners, mean 1.108. With the traced table ([`Shading::xt50_table`]) it is
+/// the piecewise-linear radial curve over isotropic
+/// `r^2 = ((x - W/2)^2 + (y - H/2)^2) / ((W/2)^2 + (H/2)^2)` (1 at the frame corners),
+/// nodes `k / 12` (`k = 0..12`). The camera applies it to the RAW-derived linear before its
+/// tone curve; with the stage on, the developed 14-bit level of a sample is
 /// `clip(round(lin_raw * at(x, y) * E), 0, FULL)` = `clip(round(lin_raw * gain(x, y)), 0, FULL)`
 /// with `lin_raw` the unclamped linear level ([`linear_levels_unclipped`]) and `E = 1 /
-/// exposure` ([`develop_422_line_unclipped`]). f64 `exp` per sample pixel, one multiply per
-/// channel, no table. Opt-in ([`ColourPath::with_shading`]); the default profile keeps no
-/// shading stage ([`Shading`] is `None`).
+/// exposure` ([`develop_422_line_unclipped`]). f64 field per sample pixel, one multiply per
+/// channel. Opt-in ([`ColourPath::with_shading`]); the default profile keeps no shading
+/// stage ([`Shading`] is `None`).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Shading {
     /// Coefficients `(c1, c2, c3, c4, c5)` of the quadratic form ([`XT50_CARD_RAW_SHADING`]).
@@ -346,24 +452,52 @@ pub struct Shading {
     pub half: [f64; 2],
     /// Exposure (`1 / E`) applied after the field and before the clip.
     pub exposure: f64,
+    /// Traced radial table ([`xt50_shading_table`]): 13 nodes at `r^2 = k / 12`; `None`
+    /// evaluates the quadratic form `c` instead.
+    pub table: Option<[f64; XT50_SHADING_NODES]>,
 }
 
 impl Shading {
-    /// The X-T50 card-RAW field (`XT50_CARD_RAW_SHADING`) on a `width` x `lines` sensor frame
-    /// at the profile's exposure ([`XT50_CARD_RAW_EXPOSURE`]).
+    /// The X-T50 card-RAW fallback field (`XT50_CARD_RAW_SHADING`) on a `width` x `lines`
+    /// sensor frame at the profile's exposure ([`XT50_CARD_RAW_EXPOSURE`]).
     pub fn xt50(width: usize, lines: usize) -> Self {
         Self {
             c: XT50_CARD_RAW_SHADING,
             half: [width as f64 / 2.0, lines as f64 / 2.0],
             exposure: XT50_CARD_RAW_EXPOSURE,
+            table: None,
         }
     }
-    /// The field alone at sample `x` of line `y` of the frame (1.000 at its centre).
+    /// The X-T50 card-RAW field from the RIFP shading table words ([`xt50_shading_table`]);
+    /// `None` when the 13 words are zero (the caller keeps [`Shading::xt50`]).
+    pub fn xt50_table(width: usize, lines: usize, word: impl Fn(u64) -> u32) -> Option<Self> {
+        xt50_shading_table(word).map(|table| Self {
+            c: XT50_CARD_RAW_SHADING,
+            half: [width as f64 / 2.0, lines as f64 / 2.0],
+            exposure: XT50_CARD_RAW_EXPOSURE,
+            table: Some(table),
+        })
+    }
+    /// The field alone at sample `x` of line `y` of the frame: the radial table interpolated
+    /// linearly on `r^2` when `table` is set, otherwise the quadratic `exp` form (1.000 at
+    /// its centre).
     pub fn at(&self, x: usize, y: usize) -> f64 {
-        let u = (x as f64 - self.half[0]) / self.half[0];
-        let v = (y as f64 - self.half[1]) / self.half[1];
-        let c = self.c;
-        (c[0] * u + c[1] * v + c[2] * u * u + c[3] * v * v + c[4] * u * v).exp()
+        if let Some(table) = &self.table {
+            let dx = x as f64 - self.half[0];
+            let dy = y as f64 - self.half[1];
+            let r2 =
+                (dx * dx + dy * dy) / (self.half[0] * self.half[0] + self.half[1] * self.half[1]);
+            let last = (XT50_SHADING_NODES - 1) as f64;
+            let position = (r2 * last).clamp(0.0, last);
+            let index = (position.floor() as usize).min(XT50_SHADING_NODES - 2);
+            let f = position - index as f64;
+            table[index] + f * (table[index + 1] - table[index])
+        } else {
+            let u = (x as f64 - self.half[0]) / self.half[0];
+            let v = (y as f64 - self.half[1]) / self.half[1];
+            let c = self.c;
+            (c[0] * u + c[1] * v + c[2] * u * u + c[3] * v * v + c[4] * u * v).exp()
+        }
     }
     /// The factor the stage applies to the unclamped 14-bit linear level of sample `x` of line
     /// `y`: the field times the exposure `E = 1 / exposure`.
@@ -685,6 +819,51 @@ const EXTRA_COLOUR_DEGREES_PER_UNIT: f64 = 0.385;
 /// The 2 x 2 matrix of the inert words: the 128-identity (film-1/4 bank 0 and bank 1).
 const EXTRA_COLOUR_IDENTITY: [i32; 4] = [128, 0, 0, 128];
 
+/// X-T50 1.32 selective-colour block (`0xffd08100..0xffd081a4`), offsets from `0xffd02000`.
+const SELECTIVE_ENABLE: u64 = 0x6100;
+const SELECTIVE_MODE: u64 = 0x6104;
+/// The mode word of the node law (the only decoded reading).
+const SELECTIVE_NODE_LAW: u32 = 1;
+/// Twelve signed 13-bit header values, the six `(a, b)` chroma planes, two a word.
+const SELECTIVE_HEADER: u64 = 0x6108;
+/// Six node rows' codes: three bytes a node (`codes[0]`, `codes[1]`, `codes[2]`; the fourth
+/// byte is zero in every traced block).
+const SELECTIVE_CODES: u64 = 0x6120;
+/// Six node rows' four signed 11-bit `primary` fields, two a word (12 words).
+const SELECTIVE_PRIMARY: u64 = 0x6138;
+/// Six node rows' four 12-bit `secondary` fields, two a word (12 words).
+const SELECTIVE_SECONDARY: u64 = 0x6168;
+/// The six node boundaries (hue, 1/64 degree), two a word.
+const SELECTIVE_BOUNDS: u64 = 0x6198;
+/// The two tint halfwords (`512, 512` in the traced film-1/4 block): carried, not part of the
+/// node law.
+const SELECTIVE_TINT: u64 = 0x61a4;
+/// One hue turn in the law's unit, 1/64 degree (`X70_CHROME_TURN`).
+const SELECTIVE_TURN: u32 = 360 * 64;
+/// `atan(i / 64)` in 1/64 degree, `i = 0..64` (law.py `ATAN`, `X70_CHROME_ATAN`).
+const SELECTIVE_ATAN: [u32; 65] = [
+    0, 57, 115, 172, 229, 286, 343, 399, 456, 512, 568, 624, 680, 735, 790, 844, 898, 952, 1005,
+    1058, 1111, 1163, 1214, 1265, 1316, 1366, 1415, 1464, 1512, 1560, 1607, 1654, 1700, 1746, 1791,
+    1835, 1879, 1922, 1965, 2007, 2048, 2089, 2130, 2169, 2209, 2247, 2285, 2323, 2360, 2396, 2432,
+    2467, 2502, 2536, 2570, 2603, 2636, 2668, 2700, 2731, 2762, 2792, 2822, 2851, 2880,
+];
+/// The two X100VI 1.31 Weak row shapes: Color Chrome (ordinary profile `10` row 0) and FX Blue
+/// (profile `01` row 1). Every decoded profile row is a scaled copy of one of them (law.py
+/// `SHAPE_SOURCE` / `derive`, `X70_CHROME_SHAPES`): the X-T50 block carries the profile's rows
+/// only, so the family and scale of each node come from this match.
+const SELECTIVE_SHAPES: [SelectiveShape; 2] = [
+    SelectiveShape {
+        codes: [17, 160, 250],
+        primary: [0, -229, 0, 0],
+        secondary: [128, 143, 0, 0],
+    },
+    SelectiveShape {
+        codes: [160, 224, 250],
+        primary: [0, -512, 0, 0],
+        secondary: [128, 448, 0, 0],
+    },
+];
+
 /// XP5 first-set 3D table selector (`0xffd08000..0xffd0803c`), offsets from `0xffd02000`.
 const FIRST_TABLE_ENABLE: u64 = 0x6000;
 const FIRST_TABLE_TO_RGB: u64 = 0x6004;
@@ -884,7 +1063,7 @@ impl Group13 {
             let steps: [u8; 10] = std::array::from_fn(|i| {
                 (word(steps_at + i as u64 / 8 * 4) >> (i % 8 * 4) & 0xf) as u8
             });
-            Some(expand(&points, &inputs(&steps)).into_boxed_slice())
+            Some(expand_bezier(&points, &inputs(&steps)).into_boxed_slice())
         };
         Some(Self {
             enable_a,
@@ -1160,6 +1339,323 @@ fn extra_colour_axis(matrix: &[i32; 4]) -> f64 {
         .rem_euclid(360.0)
 }
 
+/// One row shape of the X100VI selective-colour law: three codes and four `(primary,
+/// secondary)` segments. `gate(x) = clamp(secondary[i] + (primary[i] * x >> 8), 0, 255)` for
+/// `i` the number of codes `<= x` (law.py `gate`, `struct x70_chrome_shape`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SelectiveShape {
+    /// The three codes (`x` at which the segment number rises).
+    pub codes: [i32; 3],
+    /// The four segment slopes, Q8.
+    pub primary: [i32; 4],
+    /// The four segment offsets, Q8.
+    pub secondary: [i32; 4],
+}
+
+/// X-T50 1.32 selective colour (`0xffd08100..0xffd081a4`): the Color Chrome weak + FX Blue
+/// strong node law of the film-1/4 develop pass, the X100VI ordinary combined profile 12 (see
+/// the module notes).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SelectiveColour {
+    /// `0xffd08100` bit 0: the stage runs.
+    pub enable: bool,
+    /// `0xffd08104`: 1 is the node law ([`SELECTIVE_NODE_LAW`]).
+    pub mode: u32,
+    /// The six `(Cb, Cr)` header-plane normals, luma codes per 1024: `(-b, -a)` of the header's
+    /// six `(a, b)` pairs (law.py `node_planes`).
+    pub planes: [[i32; 2]; 6],
+    /// The six hue nodes, 1/64 degree, ascending.
+    pub bounds: [u32; 6],
+    /// The family of each node's row: 0 Color Chrome, 1 FX Blue.
+    pub family: [usize; 6],
+    /// The scale of each node's row, Q8 of the family's Weak shape.
+    pub scale: [u32; 6],
+    /// The six node rows as decoded (`codes[3]`, `primary[4]`, `secondary[4]`), in the sorted
+    /// node order (each row with its own boundary).
+    pub rows: [[i32; 11]; 6],
+    /// The two tint halfwords (`0xffd081a4`): carried for the log, not part of the law.
+    pub tint: [u32; 2],
+    /// The row function of each family at `x = 0..255`.
+    gate: Box<[[u8; 256]; 2]>,
+    /// `1` where a family's row function is flat at 128 over at least half its input: the drop
+    /// is then rounded to an even value (law.py `halved`, `color_chrome.c` `halves`).
+    even: [u32; 2],
+}
+
+impl SelectiveColour {
+    /// Read the 42 words of the block from `word` (offsets from `0xffd02000`). `None` when the
+    /// enable (`0xffd08100` bit 0) is clear, the mode is not 1 (the node law), a node row is not
+    /// a scaled copy of one of the two X100VI Weak shapes, or the block is not a valid node-law
+    /// configuration (strictly ascending boundaries below a full turn, planes below 2048 in
+    /// magnitude, scales at most 1024: `color_chrome.c` `valid`).
+    fn from_words(word: impl Fn(u64) -> u32) -> Option<Self> {
+        if word(SELECTIVE_ENABLE) & 1 == 0 {
+            return None;
+        }
+        let mode = word(SELECTIVE_MODE);
+        if mode != SELECTIVE_NODE_LAW {
+            return None;
+        }
+        let header: [i32; 12] = std::array::from_fn(|i| {
+            let i = i as u64;
+            signed13(word(SELECTIVE_HEADER + i / 2 * 4) >> (i % 2 * 16))
+        });
+        let planes: [[i32; 2]; 6] = std::array::from_fn(|i| [-header[2 * i + 1], -header[2 * i]]);
+        if planes
+            .iter()
+            .flatten()
+            .any(|normal| *normal <= -2048 || *normal >= 2048)
+        {
+            return None;
+        }
+        let mut rows = [[0i32; 11]; 6];
+        for (node, row) in rows.iter_mut().enumerate() {
+            let codes = word(SELECTIVE_CODES + 4 * node as u64);
+            row[..3].copy_from_slice(&[
+                (codes & 0xff) as i32,
+                (codes >> 8 & 0xff) as i32,
+                (codes >> 16 & 0xff) as i32,
+            ]);
+            for field in 0..4 {
+                let index = 4 * node + field;
+                let at =
+                    |base: u64| (word(base + (index as u64 / 2) * 4) >> (index % 2 * 16)) as i32;
+                row[3 + field] = ((at(SELECTIVE_PRIMARY) & 0x7ff) << 21) >> 21;
+                row[7 + field] = at(SELECTIVE_SECONDARY) & 0xfff;
+            }
+        }
+        // The boundary words are in degrees (47, 83, 156, 194, 347, 286); the law's hue unit is
+        // 1/64 degree (law.py `bounds`, `X70_CHROME_BOUNDS` = 3008, 5312, ..).
+        let bounds: [u32; 6] = std::array::from_fn(|i| {
+            let i = i as u64;
+            ((word(SELECTIVE_BOUNDS + i / 2 * 4) >> (i % 2 * 16)) & 0xffff) * 64
+        });
+        // The traced film-1/4 block lists its boundaries 47, 83, 156, 194, 347, 286: the last
+        // two words are swapped against the X100VI DAT's ascending 286, 347. The node law needs
+        // ascending boundaries (color_chrome.c `valid`), so the six boundaries are sorted and
+        // each node's row travels with its own boundary: for the traced profile 12 the two rows
+        // involved (4 and 5) are the same Color Chrome row, so the layout is the X100VI decode's
+        // ascending one (47, 83, 156, 194, 286, 347) with the same six rows.
+        let mut nodes: Vec<(u32, [i32; 11])> = bounds.into_iter().zip(rows).collect();
+        nodes.sort_by_key(|(bound, _)| *bound);
+        let mut bounds = [0u32; 6];
+        let mut rows = [[0i32; 11]; 6];
+        let mut family = [0usize; 6];
+        let mut scale = [0u32; 6];
+        for (node, (bound, row)) in nodes.into_iter().enumerate() {
+            if bound >= SELECTIVE_TURN || (node > 0 && bound <= bounds[node - 1]) {
+                return None;
+            }
+            bounds[node] = bound;
+            let (node_family, node_scale) = selective_family_scale(&row)?;
+            if node_scale > 1024 {
+                return None;
+            }
+            rows[node] = row;
+            family[node] = node_family;
+            scale[node] = node_scale;
+        }
+        let gate: [[u8; 256]; 2] = std::array::from_fn(|f| {
+            let shape = &SELECTIVE_SHAPES[f];
+            std::array::from_fn(|x| {
+                let x = x as i32;
+                let segment = shape.codes.iter().filter(|code| x >= **code).count();
+                let value = shape.secondary[segment] + ((shape.primary[segment] * x) >> 8);
+                value.clamp(0, 255) as u8
+            })
+        });
+        let even = SELECTIVE_SHAPES.map(|shape| {
+            u32::from(shape.primary[0] == 0 && shape.secondary[0] == 128 && shape.codes[0] >= 128)
+        });
+        Some(Self {
+            enable: true,
+            mode,
+            planes,
+            bounds,
+            family,
+            scale,
+            rows,
+            tint: [
+                word(SELECTIVE_TINT) & 0xffff,
+                word(SELECTIVE_TINT) >> 16 & 0xffff,
+            ],
+            gate: Box::new(gate),
+            even,
+        })
+    }
+
+    /// Whether the stage changes the pixel (enable and the node law).
+    pub fn enabled(&self) -> bool {
+        self.enable && self.mode == SELECTIVE_NODE_LAW
+    }
+
+    /// The library's map entry at chroma `(cb, cr)` (both `0..255`, offset by 128) — the 128 x
+    /// 128 table of `x70_chrome_prepare`, evaluated at the 2 x 2 bin's centre in half units
+    /// `u = 2 (Cb + 0.5 - 128)`: the share `A` the row function reads as `Y - A` and the two
+    /// families' drops (`Dc`, `Db`). `None` when the pair drops nothing (the gray bin
+    /// `(128, 128)` is 0, not its bin centre).
+    fn entry(&self, cb: i32, cr: i32) -> Option<(u32, [u32; 2])> {
+        let (u, v) = (2 * (cb & !1) + 1 - 256, 2 * (cr & !1) + 1 - 256);
+        if u == 1 && v == 1 {
+            return None;
+        }
+        let a = self
+            .planes
+            .iter()
+            .map(|plane| i64::from(plane[0]) * i64::from(u) + i64::from(plane[1]) * i64::from(v))
+            .max()
+            .unwrap_or(0)
+            .max(0);
+        if a == 0 {
+            return None;
+        }
+        // The hue angle runs from +Cr towards +Cb: `atan2(u, v)`, which is `node_hue(v, u)` in
+        // `node_hue`'s argument order (law.py `hue(v2, u2)`, `color_chrome.c` `hue(v, u)`).
+        let h = node_hue(i64::from(v), i64::from(u));
+        let node = selective_node(&self.bounds, h);
+        let next = (node + 1) % 6;
+        let w = (selective_span(self.bounds[node], h) << 12)
+            / selective_span(self.bounds[node], self.bounds[next]);
+        let mut mixed = [0u64; 2];
+        mixed[self.family[node]] += u64::from(self.scale[node]) * u64::from(4096 - w);
+        mixed[self.family[next]] += u64::from(self.scale[next]) * u64::from(w);
+        let drops = [0, 1].map(|f| selective_drop(a as u64 * mixed[f], 31, self.even[f]));
+        if drops == [0, 0] {
+            return None;
+        }
+        let share = ((a + 1024) >> 11).min(255) as u32;
+        Some((share, drops))
+    }
+
+    /// The node law on one pixel's 8-bit YCbCr (`Y 0..255`, `Cb` / `Cr` offset by 128, as
+    /// [`ColourPath::ycbcr`] returns them) with its own chroma; chroma is returned unchanged.
+    pub fn apply(&self, ycc: [i32; 3]) -> [i32; 3] {
+        let (y, cb, cr) = (ycc[0], ycc[1], ycc[2]);
+        [self.pair(y, y, cb, cr).0, cb, cr]
+    }
+
+    /// The node law on one packed 4:2:2 pair: `y0`, `y1` the two pixels' luma, `cb` / `cr` the
+    /// pair's shared chroma (`0..255`, offset by 128): `x = max(0, Y - A)`, the drop
+    /// `(Dc * Gc(x) + Db * Gb(x) + 128) >> 8`, `Y' = max(0, Y - drop)`. Chroma is unchanged, so
+    /// the pair keeps its shared Cb/Cr.
+    pub fn pair(&self, y0: i32, y1: i32, cb: i32, cr: i32) -> (i32, i32) {
+        if !self.enabled() {
+            return (y0, y1);
+        }
+        let Some((share, d)) = self.entry(cb, cr) else {
+            return (y0, y1);
+        };
+        let law = |y: i32| {
+            let x = (y - share as i32).max(0) as usize;
+            let drop =
+                (d[0] * u32::from(self.gate[0][x]) + d[1] * u32::from(self.gate[1][x]) + 128) >> 8;
+            (y - drop as i32).max(0)
+        };
+        (law(y0), law(y1))
+    }
+}
+
+/// The (family, Q8 scale) of a decoded node row: the family whose Weak shape the row is a
+/// scaled copy of, and the scale (law.py `derive`), or `None` when the row is neither shape
+/// (or both). An all-zero row is Color Chrome at scale 0.
+fn selective_family_scale(row: &[i32; 11]) -> Option<(usize, u32)> {
+    if row[3..].iter().all(|value| *value == 0) {
+        return Some((0, 0));
+    }
+    let mut found = None;
+    for (family, shape) in SELECTIVE_SHAPES.iter().enumerate() {
+        if row[..3] != shape.codes[..] || shape.secondary[0] == 0 {
+            continue;
+        }
+        let scale = row[7] * 256 / shape.secondary[0];
+        if scale * shape.secondary[0] != row[7] * 256 {
+            continue;
+        }
+        let matches = shape
+            .primary
+            .iter()
+            .chain(shape.secondary.iter())
+            .zip(row[3..].iter())
+            .all(|(weak, value)| selective_round(scale, *weak) == *value);
+        if matches {
+            if found.is_some() {
+                return None;
+            }
+            found = Some((family, scale as u32));
+        }
+    }
+    found
+}
+
+/// `round_away(scale / 256 * value)` in integers (law.py `_round_away`): ties away from zero.
+fn selective_round(scale: i32, value: i32) -> i32 {
+    let product = scale * value;
+    if product >= 0 {
+        (product + 128) / 256
+    } else {
+        -((-product + 128) / 256)
+    }
+}
+
+/// The node law's hue: `atan2(v, u)` in 1/64 degree, `[0, SELECTIVE_TURN)`, where the first
+/// argument `u` is the `Cr` offset and the second `v` the `Cb` offset — the angle from `+Cr`
+/// towards `+Cb` (law.py `hue(v, u)`, `color_chrome.c` `hue(v, u)`). Octant reduction, then the
+/// 65-entry table of `atan(i / 64)` with linear interpolation in Q12.
+fn node_hue(u: i64, v: i64) -> u32 {
+    let (ax, ay) = (u.abs(), v.abs());
+    let (lo, hi) = (ax.min(ay), ax.max(ay));
+    if hi == 0 {
+        return 0;
+    }
+    let t = (lo << 12) / hi;
+    let (index, fraction) = ((t >> 6) as usize, t & 63);
+    let mut a = SELECTIVE_ATAN[index];
+    if index < 64 {
+        a += (((i64::from(SELECTIVE_ATAN[index + 1]) - i64::from(a)) * fraction) >> 6) as u32;
+    }
+    if ax < ay {
+        a = 90 * 64 - a;
+    }
+    let a = match (u >= 0, v >= 0) {
+        (true, true) => a,
+        (true, false) => SELECTIVE_TURN - a,
+        (false, true) => 180 * 64 - a,
+        (false, false) => 180 * 64 + a,
+    };
+    if a >= SELECTIVE_TURN {
+        a - SELECTIVE_TURN
+    } else {
+        a
+    }
+}
+
+/// The hue span from `from` to `to`, modulo a turn.
+fn selective_span(from: u32, to: u32) -> u32 {
+    (to + SELECTIVE_TURN - from) % SELECTIVE_TURN
+}
+
+/// The node of hue `h`: the `s` with `h` in `[bounds[s], bounds[s + 1])` (cyclic).
+fn selective_node(bounds: &[u32; 6], h: u32) -> usize {
+    let mut found = 0;
+    for s in 0..6 {
+        if selective_span(bounds[s], h) < selective_span(bounds[s], bounds[(s + 1) % 6]) {
+            found = s;
+        }
+    }
+    found
+}
+
+/// `(product >> shift)` rounded, to an even value when `even`; saturating at 8 bits
+/// (law.py `node_tables`, `color_chrome.c` `drop`).
+fn selective_drop(product: u64, shift: u32, even: u32) -> u32 {
+    let d = ((product + (1u64 << (shift + even - 1))) >> (shift + even)) << even;
+    if d > 255 {
+        255 >> even << even
+    } else {
+        d as u32
+    }
+}
+
 /// Radius of the uniform same-colour window of the colour-ratio chroma refinement: the X70
 /// law's 9 x 9 window (`demosaic_clean(radius=4)` in `emulator/film_demosaic.py`).
 const CHROMA_RATIO_RADIUS: i64 = 4;
@@ -1167,15 +1663,18 @@ const CHROMA_RATIO_RADIUS: i64 = 4;
 /// The colour-ratio chroma refinement of the X70-law demosaic on the bilinear channels: each
 /// channel becomes `Y * Cbar[c] / Ybar` with `Cbar` the uniform same-colour window mean and
 /// `Ybar = (Cbar[0] + 2 Cbar[1] + Cbar[2]) / 4`, so the pixel keeps the bilinear luma
-/// `Y = (Rbar + 2 Gbar + Bbar) / 4` while its colour ratio is the smoothed one. Rounded and
-/// clamped to 0..[`FULL`]; a black window (`Ybar` 0) keeps the bilinear channels.
+/// `Y = (Rbar + 2 Gbar + Bbar) / 4` while its colour ratio is the smoothed one. Clamped below
+/// at 0 only: the upper [`FULL`] clip is the caller's **post-gain** clip ([`develop_line`]),
+/// since the shading field and the exposure scale this level before the gain row; a pre-gain
+/// `FULL` clamp capped the highlights below the top curve (Session 47a). A black window
+/// (`Ybar` 0) keeps the bilinear channels.
 fn chroma_ratio(bilinear: [f64; 3], window: [f64; 3]) -> [f64; 3] {
     let luma = |rgb: [f64; 3]| (rgb[0] + 2.0 * rgb[1] + rgb[2]) / 4.0;
     let (y, ybar) = (luma(bilinear), luma(window));
     if ybar <= 0.0 {
         return bilinear;
     }
-    std::array::from_fn(|c| (y * window[c] / ybar).clamp(0.0, f64::from(FULL)))
+    std::array::from_fn(|c| (y * window[c] / ybar).max(0.0))
 }
 
 /// The colour path words of one RIFP run (see the module notes).
@@ -1213,6 +1712,9 @@ pub struct ColourPath {
     /// Opt-in XP5 extra-colour bank 0 (`0xffd07100` bit 14, `0xffd07300..0xffd07334`); `None`
     /// when the stage was not requested or is inert ([`ExtraColour`]).
     pub extra_colour: Option<ExtraColour>,
+    /// Opt-in X-T50 selective colour (`0xffd08100..0xffd081a4`); `None` when the stage was not
+    /// requested or is inert ([`SelectiveColour`]).
+    pub selective_colour: Option<SelectiveColour>,
     /// Opt-in colour-ratio chroma refinement of the bilinear channels ([`chroma_ratio`]); only
     /// meaningful with [`ColourPath::bilinear`].
     pub chroma_ratio: bool,
@@ -1270,6 +1772,42 @@ fn expand(points: &[u16; POINTS], inputs: &[i32; POINTS]) -> Vec<u16> {
             y.clamp(0, FULL) as u16
         })
         .collect()
+}
+
+/// The output of every 14-bit input level of a 31-point cubic Bezier curve: ten pieces,
+/// each through `points[3 * piece .. 3 * piece + 4]` over the input knots
+/// `inputs[3 * piece] .. inputs[3 * piece + 3]` (the X100VI color-space block 34 stored
+/// curves 12/13, the same ten-piece three-control-point layout as the XP5 curve list). The
+/// piece parameter is Q9 (`t = 512` at its end) and the Q14 output is rounded to nearest.
+fn expand_bezier(points: &[u16; POINTS], inputs: &[i32; POINTS]) -> Vec<u16> {
+    const T_BITS: i64 = 9;
+    const S: i64 = 1 << T_BITS;
+    let mut table = vec![0u16; 0x4000];
+    for piece in 0..10 {
+        let i = 3 * piece;
+        let (x0, x1) = (inputs[i], inputs[i + 3]);
+        let n = i64::from(x1 - x0).max(1);
+        let p = |k: usize| i64::from(points[i + k]);
+        let (p0, p1, p2, p3) = (p(0), p(1), p(2), p(3));
+        let from = x0.max(0) as usize;
+        let to = if piece == 9 {
+            0x4000
+        } else {
+            x1.max(0) as usize
+        };
+        for level in from..to.min(0x4000) {
+            let t = ((level as i64 - i64::from(x0)) * S / n).clamp(0, S);
+            let u = S - t;
+            let out = (u * u * u * p0
+                + 3 * u * u * t * p1
+                + 3 * u * t * t * p2
+                + t * t * t * p3
+                + (1 << 26))
+                >> 27;
+            table[level] = out.clamp(0, i64::from(FULL)) as u16;
+        }
+    }
+    table
 }
 
 impl ColourPath {
@@ -1331,6 +1869,7 @@ impl ColourPath {
             bilinear: false,
             luma_filter: None,
             extra_colour: None,
+            selective_colour: None,
             chroma_ratio: false,
             shading: None,
         }
@@ -1374,6 +1913,13 @@ impl ColourPath {
         self.extra_colour = ExtraColour::from_words(word);
         self
     }
+    /// Enable the X-T50 selective-colour node law from `word` offsets (from `0xffd02000`); a
+    /// block whose enable (`0xffd08100` bit 0) is clear, whose mode (`0xffd08104`) is not 1, or
+    /// whose node rows are not scaled copies of the X100VI Weak shapes leaves the stage off.
+    pub fn with_selective_colour(mut self, word: impl Fn(u64) -> u32) -> Self {
+        self.selective_colour = SelectiveColour::from_words(word);
+        self
+    }
     /// Enable the XP5 40-u16 gain row from `word` offsets (from `0xffd02000`); an absent or
     /// unity (`0x0200`) row leaves the stage off.
     pub fn with_gain_row(mut self, word: impl Fn(u64) -> u32) -> Self {
@@ -1400,6 +1946,7 @@ impl ColourPath {
             && !self.bilinear
             && self.luma_filter.is_none()
             && self.extra_colour.is_none()
+            && self.selective_colour.is_none()
             && !self.chroma_ratio
             && self.shading.is_none()
     }
@@ -1495,9 +2042,24 @@ impl ColourPath {
                 extra.knots_b,
             ));
         }
-        if let Some(shading) = &self.shading {
+        if let Some(selective) = &self.selective_colour {
             parts.push(format!(
-                "lens shading field (E {:.2}, centre {:.3}, corner {:.3})",
+                "selective colour (mode {}, nodes {:?} deg, family {:?}, scale {:?}, tint {:?}, shared pair chroma)",
+                selective.mode,
+                selective.bounds.map(|bound| bound / 64),
+                selective.family,
+                selective.scale,
+                selective.tint,
+            ));
+        }
+        if let Some(shading) = &self.shading {
+            let law = if shading.table.is_some() {
+                ", 13-node radial table"
+            } else {
+                ""
+            };
+            parts.push(format!(
+                "lens shading field (E {:.2}, centre {:.3}, corner {:.3}{law})",
                 shading.exposure.recip(),
                 shading.at(shading.half[0] as usize, shading.half[1] as usize),
                 shading.at(0, 0),
@@ -1611,6 +2173,7 @@ fn develop_line(
     let mut line = Vec::with_capacity(4 * pairs);
     let group13 = path.group13.as_ref().filter(|group| group.enabled());
     let extra_colour = path.extra_colour.as_ref();
+    let selective = path.selective_colour.as_ref().filter(|law| law.enabled());
     for pair in 0..pairs {
         let [a, b] = [0, 1].map(|i| {
             let x = (2 * pair + i).min(width - 1);
@@ -1643,6 +2206,18 @@ fn develop_line(
         // of the two outputs (the [`PairLaw::SharedAverage`] convention); the two stages are
         // enabled for disjoint films, so their order never arises.
         let shared = [(a[1] + b[1] + 1) >> 1, (a[2] + b[2] + 1) >> 1];
+        // The selective-colour node law (film-1/4) runs **before** the group 13 wrapper on the
+        // pair's shared chroma: worker A's offline order that measured best on the planes
+        // (film-1 2.83 / film-4 2.62 with selective colour first against 3.05 / 2.67 the other
+        // way round). The law changes no chroma, so the pair's average is the same before and
+        // after it.
+        let (a, b) = match selective {
+            Some(law) => {
+                let (y0, y1) = law.pair(a[0], b[0], shared[0], shared[1]);
+                ([y0, a[1], a[2]], [y1, b[1], b[2]])
+            }
+            None => (a, b),
+        };
         let (y0, y1, cb, cr) = match (group13, extra_colour) {
             (Some(group), _) => {
                 let [a, b] = match group.pair {
@@ -2179,13 +2754,15 @@ mod tests {
     #[test]
     fn xt50_e_matches_the_calibrated_linear_and_clips_after_e() {
         // Session 45l/45m: with the lens-shading field in the law E is 0.58, the v2-gray fit's
-        // own exposure (the field's mean is 1.108; 0.63 absorbed it).
-        assert_eq!(XT50_CARD_RAW_LEVEL_GAIN, 0.58);
+        // own exposure (the field's mean is 1.108; 0.63 absorbed it). Session 46c: with the
+        // selective-colour stage in the film-1/4 develop pass E is 0.59 (the best mean Y mean
+        // abs of the five planes).
+        assert_eq!(XT50_CARD_RAW_LEVEL_GAIN, 0.59);
         let levels = linear_levels(&xtrans::Response::xt5(XT50_CARD_RAW_EXPOSURE));
-        assert_eq!(levels[1][12000], 13581);
-        assert_eq!(levels[1][8192], 8869);
-        assert_eq!(levels[1][14264], 16382);
-        assert_eq!(levels[1][14265], 16383);
+        assert_eq!(levels[1][12000], 13815);
+        assert_eq!(levels[1][8192], 9022);
+        assert_eq!(levels[1][14039], 16382);
+        assert_eq!(levels[1][14040], 16383);
         assert_eq!(levels[1][16383], 16383);
         // The default profile keeps the Session 41 2.2 gain.
         let default = linear_levels(&xtrans::Response::xt5(CARD_RAW_EXPOSURE));
@@ -2245,6 +2822,154 @@ mod tests {
         assert_eq!(small.at(12, 6), 1.0);
     }
 
+    /// The traced X-T50 radial shading table (`0xffd0509c..0xffd050d0`, 13 words of two
+    /// interleaved Q11 curves at `r^2 = k / 12`, the 14th word repeating the corner node): the
+    /// parse averages the low/high halves, uses the reference 27.4 mm DSCF0801 table words,
+    /// and a zero/absent table is `None` (the caller keeps the quadratic fallback).
+    #[test]
+    fn xt50_shading_table_parses_the_rifp_words() {
+        // The traced DSCF0801 (27.4 mm) words at 0xffd0509c..0xffd050d0 (Session 48 worker F).
+        const TRACED: [u32; 14] = [
+            0x0800_0816,
+            0x082c_0842,
+            0x0858_0873,
+            0x0889_08a0,
+            0x089e_08cb,
+            0x08e1_0915,
+            0x0950_097c,
+            0x09b7_0a00,
+            0x0a3a_0a70,
+            0x0ad9_0b21,
+            0x0b88_0c12,
+            0x0c7a_0d26,
+            0x0db0_0db0,
+            0x0db0_0db0,
+        ];
+        let word = |o: u64| {
+            if (XT50_SHADING_TABLE..XT50_SHADING_TABLE + 4 * 14).contains(&o) && o % 4 == 0 {
+                TRACED[((o - XT50_SHADING_TABLE) / 4) as usize]
+            } else {
+                0
+            }
+        };
+        let table = xt50_shading_table(word).expect("traced table");
+        let expected = [
+            4118.0, 4206.0, 4299.0, 4393.0, 4457.0, 4598.0, 4812.0, 5047.0, 5290.0, 5626.0, 6042.0,
+            6560.0, 7008.0,
+        ];
+        for (k, value) in table.iter().enumerate() {
+            assert!(
+                (value - expected[k] / 4096.0).abs() < 1e-12,
+                "node {k}: {value} != {}",
+                expected[k] / 4096.0
+            );
+        }
+        assert!((table[0] - 1.00537109375).abs() < 1e-12, "centre node");
+        assert!((table[12] - 1.7109375).abs() < 1e-12, "corner node");
+        // The 14th word (a duplicate corner node) does not change the parse.
+        let mut other = TRACED;
+        other[13] = 0x1000_1000;
+        let word2 = |o: u64| {
+            if (XT50_SHADING_TABLE..XT50_SHADING_TABLE + 4 * 14).contains(&o) && o % 4 == 0 {
+                other[((o - XT50_SHADING_TABLE) / 4) as usize]
+            } else {
+                0
+            }
+        };
+        assert_eq!(xt50_shading_table(word2), Some(table));
+        // A synthetic table pins the low/high averaging: low 2048+100k, high 2048+50k.
+        let synthetic = |o: u64| {
+            let Some(offset) = o.checked_sub(XT50_SHADING_TABLE) else {
+                return 0;
+            };
+            let k = (offset / 4) as usize;
+            if k < XT50_SHADING_NODES && offset % 4 == 0 {
+                ((2048 + 50 * k as u32) << 16) | (2048 + 100 * k as u32)
+            } else {
+                0
+            }
+        };
+        let parsed = xt50_shading_table(synthetic).expect("synthetic table");
+        for (k, value) in parsed.iter().enumerate() {
+            let expected = (2048.0 + 75.0 * k as f64) / 2048.0;
+            assert!((value - expected).abs() < 1e-12, "synthetic node {k}");
+        }
+        // Absent table: all words zero -> None, and the fallback constructor keeps `None`.
+        let empty = |_: u64| 0u32;
+        assert!(xt50_shading_table(empty).is_none());
+        assert!(Shading::xt50_table(7752, 5184, empty).is_none());
+        assert!(Shading::xt50(7752, 5184).table.is_none());
+        // A programmed table fills the field nodes and keeps the exposure/coefficients.
+        let field = Shading::xt50_table(7752, 5184, word).expect("traced field");
+        assert_eq!(field.table, Some(table));
+        assert_eq!(field.c, XT50_CARD_RAW_SHADING);
+        assert_eq!(field.half, [3876.0, 2592.0]);
+        assert_eq!(field.exposure, XT50_CARD_RAW_EXPOSURE);
+        assert!((field.at(3876, 2592) - table[0]).abs() < 1e-12);
+        assert!((field.at(0, 0) - table[12]).abs() < 1e-12);
+        assert!(
+            (field.gain(0, 0) - table[12] / XT50_CARD_RAW_EXPOSURE).abs() < 1e-12,
+            "gain is the field over the exposure"
+        );
+        let described = path(&stock()).with_shading(field).describe();
+        assert!(
+            described.contains(
+                "lens shading field (E 0.59, centre 1.005, corner 1.711, 13-node radial table)"
+            ),
+            "{described}"
+        );
+    }
+
+    /// The radial table evaluates isotropically on the sensor frame: `r^2 = ((x - W/2)^2 +
+    /// (y - H/2)^2) / ((W/2)^2 + (H/2)^2)` (1 at the corners), piecewise-linear over the 13
+    /// nodes at `k / 12` and clamped at the ends; the quadratic fallback is unchanged.
+    #[test]
+    fn xt50_shading_table_interpolates_on_isotropic_r_squared() {
+        // A linear node ramp `table[k] = k` makes `at = 12 * r^2` exactly everywhere.
+        let linear: [f64; XT50_SHADING_NODES] = std::array::from_fn(|k| k as f64);
+        let field = Shading {
+            c: XT50_CARD_RAW_SHADING,
+            half: [12.0, 12.0],
+            exposure: XT50_CARD_RAW_EXPOSURE,
+            table: Some(linear),
+        };
+        // 24 x 24 frame: u = (x - 12)/12, v = (y - 12)/12, r^2 = (u^2 + v^2)/2.
+        assert_eq!(field.at(12, 12), 0.0);
+        assert_eq!(field.at(18, 18), 3.0); // r^2 = 0.25 -> node 3
+        assert_eq!(field.at(24, 12), 6.0); // r^2 = 0.5 -> node 6
+        assert_eq!(field.at(0, 0), 12.0); // corner r^2 = 1 -> node 12
+        assert_eq!(field.at(24, 24), 12.0); // clamped at the corner node
+        assert!((field.gain(18, 18) - 3.0 * XT50_CARD_RAW_LEVEL_GAIN).abs() < 1e-12);
+        // 3:2 frame (width 24, lines 8 -> half (12, 4), diagonal squared 160): the physical
+        // radius, not the normalised (u^2 + v^2)/2: (20, 12) has dx = 8, dy = 8 -> r^2 = 128/160.
+        let aniso = Shading {
+            half: [12.0, 4.0],
+            ..field
+        };
+        assert!(
+            (aniso.at(20, 12) - 12.0 * 0.8).abs() < 1e-12,
+            "{}",
+            aniso.at(20, 12)
+        );
+        assert!((aniso.at(0, 0) - 12.0).abs() < 1e-12); // corner r^2 = (144 + 16)/160 = 1
+        assert!((aniso.at(12, 0) - 12.0 * 16.0 / 160.0).abs() < 1e-12); // vertical edge
+        // Piecewise-linear between nodes: half [12, 0] (1-D), table[0] = 1, table[1] = 4;
+        // x = 10 -> dx = -2 -> r^2 = 4/144 = 1/36 -> position 1/3 between nodes 0 and 1.
+        let mut kinked = [1.0; XT50_SHADING_NODES];
+        kinked[1] = 4.0;
+        let one_d = Shading {
+            c: XT50_CARD_RAW_SHADING,
+            half: [12.0, 0.0],
+            exposure: XT50_CARD_RAW_EXPOSURE,
+            table: Some(kinked),
+        };
+        assert!((one_d.at(10, 0) - 2.0).abs() < 1e-12, "{}", one_d.at(10, 0));
+        // The quadratic fallback still evaluates its own field (centre 1.000, corner 1.331).
+        let fallback = Shading::xt50(7752, 5184);
+        assert_eq!(fallback.at(3876, 2592), 1.0);
+        assert!((fallback.at(0, 0) - 1.3311).abs() < 5e-4);
+    }
+
     /// The shading stage is opt-in: the default profile, the declared law and a path built from
     /// the gated profile's own words without `with_shading` keep `shading: None` and the
     /// described path names the field when it is on.
@@ -2263,7 +2988,7 @@ mod tests {
         assert!(!shaded.is_declared());
         let described = shaded.describe();
         assert!(
-            described.contains("lens shading field (E 0.58, centre 1.000, corner 1.331"),
+            described.contains("lens shading field (E 0.59, centre 1.000, corner 1.331"),
             "{described}"
         );
         // A path from the firmware words never has a shading field: only the gated profile's
@@ -2276,8 +3001,8 @@ mod tests {
     /// The field and the exposure scale the unclamped linear level and the clip comes after
     /// both: `level = clip(round(lin_raw * shade * E), 0, 16383)`. Measured on a flat 24 x 12
     /// RAW at 11000 (green `lin_raw` 21282.1): the centre pixel (12, 6) keeps its exposed level
-    /// 12344 (a table clipped at exposure 1.0 could give at most 16383 * 0.58 = 9502) and the
-    /// corner (0, 0) clips at 16383 (21282.1 * 1.3311 * 0.58 = 16431).
+    /// 12557 (a table clipped at exposure 1.0 could give at most 16383 * 0.59 = 9666) and the
+    /// corner (0, 0) clips at 16383 (21282.1 * 1.3311 * 0.59 = 16714).
     #[test]
     fn lens_shading_scales_the_linear_level_before_the_clip() {
         let (width, lines, pitch) = (24usize, 12usize, 64usize);
@@ -2301,16 +3026,16 @@ mod tests {
                 .clamp(0., f64::from(FULL)) as u16
         };
         let green = |x: usize, y: usize| level(x, y, 1);
-        assert_eq!(green(12, 6), 12344, "the centre keeps the exposed level");
+        assert_eq!(green(12, 6), 12557, "the centre keeps the exposed level");
         assert_eq!(
             green(0, 0),
             16383,
             "the corner clips after field and exposure"
         );
-        assert_ne!(green(0, 0), 12649, "not an exposure-1.0-clipped table");
-        assert_ne!(green(12, 6), 9502, "no pre-clip of lin_raw");
+        assert_ne!(green(0, 0), 12867, "not an exposure-1.0-clipped table");
+        assert_ne!(green(12, 6), 9666, "no pre-clip of lin_raw");
         // One step of v off the centre: the field is 1.000603 there (c2 v + c4 v^2).
-        assert_eq!(green(12, 5), 12351);
+        assert_eq!(green(12, 5), 12564);
 
         // The developed line is the colour path of those levels (the plain nearest law, the
         // stock path).
@@ -2340,6 +3065,65 @@ mod tests {
         assert_ne!(
             unshaded,
             develop_422_line_unclipped(&raw, &shaded, &linear, 0, width, |x| x)
+        );
+    }
+
+    /// The traced radial-table variant of the stage applies the table over the exposure to
+    /// the unclamped linear level and clips after the gain, exactly like the quadratic field.
+    #[test]
+    fn lens_shading_table_scales_the_linear_level_before_the_clip() {
+        let (width, lines, pitch) = (24usize, 12usize, 64usize);
+        let mut bytes = vec![0u8; pitch * lines];
+        for chunk in bytes
+            .chunks_mut(pitch)
+            .take(lines)
+            .flat_map(|row| row[..2 * width].as_chunks_mut::<2>().0.iter_mut())
+        {
+            chunk.copy_from_slice(&11000u16.to_le_bytes());
+        }
+        let raw = xtrans::Raw::new(&bytes, pitch, width, lines, (0, 0)).unwrap();
+        let linear = linear_levels_unclipped(&xtrans::Response::xt5(1.0));
+        // A flat table of 1.0: the field is 1.0 everywhere, the stage's gain is E = 0.59.
+        let field = Shading {
+            c: XT50_CARD_RAW_SHADING,
+            half: [width as f64 / 2.0, lines as f64 / 2.0],
+            exposure: XT50_CARD_RAW_EXPOSURE,
+            table: Some([1.0; XT50_SHADING_NODES]),
+        };
+        let shaded = path(&stock()).with_shading(field);
+        assert_eq!(field.at(0, 0), 1.0);
+        assert_eq!(field.at(12, 6), 1.0);
+        // Green lin_raw 21282.1 * 1.0 * 0.59 = 12556.4 -> 12556 (no clip); a table that
+        // clipped before the gain would cap at 16383.
+        let level = |c: usize| -> u16 {
+            (linear[c][11000] * field.gain(0, 0))
+                .round()
+                .clamp(0., f64::from(FULL)) as u16
+        };
+        assert_eq!(level(1), 12557);
+        let byte = |v: i32| v.clamp(0, 255) as u8;
+        for y in [0usize, 6] {
+            let line = develop_422_line_unclipped(&raw, &shaded, &linear, y, width, |x| x);
+            for pair in 0..width / 2 {
+                let a = shaded.ycbcr(std::array::from_fn(|c| level(c)));
+                let b = shaded.ycbcr(std::array::from_fn(|c| level(c)));
+                assert_eq!(
+                    line[4 * pair..4 * pair + 4],
+                    [
+                        byte(a[0]),
+                        byte(b[0]),
+                        byte((a[1] + b[1] + 1) >> 1),
+                        byte((a[2] + b[2] + 1) >> 1)
+                    ],
+                    "line {y} pair {pair}"
+                );
+            }
+        }
+        // The same frame with the quadratic fallback differs at the corner (field 1.3311).
+        let fallback = path(&stock()).with_shading(Shading::xt50(width, lines));
+        assert_ne!(
+            develop_422_line_unclipped(&raw, &shaded, &linear, 0, width, |x| x),
+            develop_422_line_unclipped(&raw, &fallback, &linear, 0, width, |x| x)
         );
     }
 
@@ -2531,10 +3315,11 @@ mod tests {
         assert_eq!(neutral, [200.0, 200.0, 200.0]);
         // A black window keeps the bilinear channels (no division by zero).
         assert_eq!(chroma_ratio(bilinear, [0.0; 3]), bilinear);
-        // Clamped to the 14-bit range: a red window at the bilinear luma of 16383 would be
-        // 16383 * 16383 / 12287.25 = 21843 in red, and 0 in blue.
+        // Only the lower clamp is the law's: a red window at the bilinear luma of 16383 is
+        // 16383 * 16383 / 12287.25 = 21844 in both red and green, 0 in blue; the upper FULL
+        // clip happens after the shading/exposure gain (a pre-gain clamp capped the curve top).
         let bright = chroma_ratio([16383.0, 16383.0, 16383.0], [16383.0, 16383.0, 0.0]);
-        assert_eq!(bright, [16383.0, 16383.0, 0.0]);
+        assert_eq!(bright, [21844.0, 21844.0, 0.0]);
 
         // Opt-in: the plain and the bilinear path are untouched.
         let plain = path(&stock());
@@ -2779,11 +3564,11 @@ mod tests {
         );
         assert_eq!(
             [0usize, 64, 1024, 4096, 8192, 12288, 16320].map(|i| i32::from(a[i])),
-            [0, 2, 37, 752, 3492, 8616, 16246]
+            [0, 2, 37, 774, 3566, 8699, 16245]
         );
         assert_eq!(
             [0usize, 64, 1024, 4096, 8192, 12288, 16320].map(|i| i32::from(b[i])),
-            [0, 939, 4543, 8800, 12048, 14431, 16354]
+            [0, 804, 4543, 8800, 12048, 14431, 16355]
         );
         // Opt-in: an unrequested path and the declared law are untouched.
         let plain = path(&stock());
@@ -2822,11 +3607,11 @@ mod tests {
         // Reference values from the offline numpy replica of the decoded law
         // (`wsl/s45d_02_law_ref.py`); neutral grey stays neutral, the toe darkens.
         let samples: [([i32; 3], [i32; 3], [i32; 3]); 7] = [
-            ([128, 128, 128], [128, 128, 128], [55, 128, 128]),
-            ([40, 128, 128], [34, 128, 128], [4, 128, 128]),
-            ([200, 128, 128], [202, 128, 128], [148, 128, 128]),
-            ([100, 160, 90], [86, 170, 66], [35, 158, 103]),
-            ([180, 80, 200], [173, 81, 187], [122, 74, 223]),
+            ([128, 128, 128], [129, 128, 128], [56, 128, 128]),
+            ([40, 128, 128], [35, 128, 128], [4, 128, 128]),
+            ([200, 128, 128], [201, 128, 128], [149, 128, 128]),
+            ([100, 160, 90], [87, 169, 66], [37, 158, 102]),
+            ([180, 80, 200], [172, 83, 187], [122, 74, 223]),
             ([16, 128, 128], [8, 128, 128], [1, 128, 128]),
             ([240, 140, 120], [238, 138, 118], [219, 149, 108]),
         ];
@@ -3230,5 +4015,257 @@ mod tests {
         assert_eq!(out[0], 120);
         assert_eq!(out[1], (13.0f64 * gain).round() as i32 * -1 + 128);
         assert_eq!(out[2], (15.0f64 * gain).round() as i32 + 128);
+    }
+
+    /// The traced film-1/4 selective-colour block (`0xffd08100..0xffd081a4`, 42 words, offsets
+    /// from `0xffd02000`) of the Session 44 develop state dump (film-1 runs 0/1 and film-4's
+    /// 2/3; the film-9/11/12 develop blocks are zero).
+    const SELECTIVE_FILM1: [u32; 42] = [
+        0x0000_0001,
+        0x0000_0001,
+        0x1f50_1e91,
+        0x1f17_0000,
+        0x1da8_0258,
+        0x0000_0000,
+        0x02d0_0000,
+        0x0000_1df0,
+        0x00fa_a011,
+        0x00fa_e0a0,
+        0x00fa_e0a0,
+        0x00fa_a011,
+        0x00fa_a011,
+        0x00fa_a011,
+        0x071b_0000,
+        0x0000_0000,
+        0x0400_0000,
+        0x0000_0000,
+        0x0400_0000,
+        0x0000_0000,
+        0x071b_0000,
+        0x0000_0000,
+        0x071b_0000,
+        0x0000_0000,
+        0x071b_0000,
+        0x0000_0000,
+        0x008f_0080,
+        0x0000_0000,
+        0x0380_0100,
+        0x0000_0000,
+        0x0380_0100,
+        0x0000_0000,
+        0x008f_0080,
+        0x0000_0000,
+        0x008f_0080,
+        0x0000_0000,
+        0x008f_0080,
+        0x0000_0000,
+        0x0053_002f,
+        0x00c2_009c,
+        0x011e_015b,
+        0x0200_0200,
+    ];
+
+    fn selective_words() -> BTreeMap<u64, u32> {
+        SELECTIVE_FILM1
+            .iter()
+            .enumerate()
+            .map(|(i, value)| (SELECTIVE_ENABLE + 4 * i as u64, *value))
+            .collect()
+    }
+
+    fn selective_of(words: &BTreeMap<u64, u32>) -> Option<SelectiveColour> {
+        let word = |offset: u64| words.get(&offset).copied().unwrap_or(0);
+        path(words).with_selective_colour(word).selective_colour
+    }
+
+    /// The traced film-1/4 block decodes to the X100VI ordinary combined profile 12 (Color
+    /// Chrome weak + FX Blue strong, working codes) under the node law.
+    #[test]
+    fn selective_colour_decodes_the_film1_block_to_the_x100vi_profile_12() {
+        let words = selective_words();
+        let selective = selective_of(&words).expect("the traced film-1 block enables the stage");
+        assert_eq!(selective.mode, 1);
+        // The header's six (a, b) pairs as (Cb, Cr) normals, (-b, -a) (law.py node_planes).
+        assert_eq!(
+            selective.planes,
+            [
+                [176, 367],
+                [233, 0],
+                [600, -600],
+                [0, 0],
+                [-720, 0],
+                [0, 528]
+            ]
+        );
+        // The traced boundary words are 47, 83, 156, 194, 347, 286: sorted to the X100VI DAT's
+        // ascending 286, 347, each node's row travelling with its own boundary.
+        assert_eq!(
+            selective.bounds,
+            [47 * 64, 83 * 64, 156 * 64, 194 * 64, 286 * 64, 347 * 64]
+        );
+        // X100VI ordinary profile 12: Color Chrome weak (scale 256) on nodes 0, 3, 4, 5 and FX
+        // Blue strong (scale 512) on nodes 1, 2 (law.py derive).
+        assert_eq!(selective.family, [0, 1, 1, 0, 0, 0]);
+        assert_eq!(selective.scale, [256, 512, 512, 256, 256, 256]);
+        assert_eq!(selective.tint, [512, 512]);
+        // The rows are the X100VI ordinary 12 rows; nodes 4 and 5 are both the Color Chrome row,
+        // so the boundary-order swap moves nothing.
+        let chrome = [17, 160, 250, 0, -229, 0, 0, 128, 143, 0, 0];
+        let blue = [160, 224, 250, 0, -1024, 0, 0, 256, 896, 0, 0];
+        assert_eq!(selective.rows, [chrome, blue, blue, chrome, chrome, chrome]);
+        assert!(selective.enabled());
+        // The law's round-away-from-zero scaling of a Weak shape.
+        assert_eq!(selective_round(512, -229), -458);
+        assert_eq!(selective_round(512, 448), 896);
+        assert_eq!(selective_round(256, 143), 143);
+        // The row functions: Color Chrome weak halves the luma (128), FX Blue weak peaks at 128
+        // too; the strong profile's FX Blue row is the doubled scale, not a doubled gate.
+        assert_eq!(selective.even, [0, 1]);
+        assert_eq!(selective.gate[0][0], 128);
+        assert_eq!(selective.gate[0][160], 0);
+        assert_eq!(selective.gate[1][0], 128);
+        assert_eq!(selective.gate[1][160], 128);
+        assert_eq!(selective.gate[1][223], 2);
+
+        // The run's log line names the stage.
+        let word = |o: u64| words.get(&o).copied().unwrap_or(0);
+        let line = path(&words).with_selective_colour(word).describe();
+        assert!(
+            line.contains(
+                "selective colour (mode 1, nodes [47, 83, 156, 194, 286, 347] deg, \
+                 family [0, 1, 1, 0, 0, 0], scale [256, 512, 512, 256, 256, 256], \
+                 tint [512, 512]"
+            ),
+            "{line}"
+        );
+    }
+
+    /// The stage is inert without its enable, outside the node law, or when a node row is not a
+    /// scaled copy of the two X100VI Weak shapes; the opt-in builder leaves the declared law
+    /// alone.
+    #[test]
+    fn selective_colour_is_inert_when_off_or_not_the_node_law() {
+        assert!(selective_of(&BTreeMap::new()).is_none());
+        assert!(selective_of(&selective_words()).is_some());
+        // Enable clear: the film-9/11/12 develop state (all zero) and the same block with bit 0
+        // cleared.
+        let mut words = selective_words();
+        words.insert(SELECTIVE_ENABLE, 0);
+        assert!(selective_of(&words).is_none());
+        // Mode 0 / 2 is not the node law.
+        for mode in [0u32, 2] {
+            let mut words = selective_words();
+            words.insert(SELECTIVE_MODE, mode);
+            assert!(selective_of(&words).is_none(), "mode {mode}");
+        }
+        // A row that is not a scaled copy of either Weak shape is not a node-law profile.
+        let mut words = selective_words();
+        words.insert(SELECTIVE_PRIMARY, 0x071b_0005);
+        assert!(selective_of(&words).is_none());
+        // Duplicate boundaries are not a valid node law (color_chrome.c valid).
+        let mut words = selective_words();
+        words.insert(SELECTIVE_BOUNDS + 4, 0x00c2_002f);
+        assert!(selective_of(&words).is_none());
+        // A header plane at 2048 is refused (the planes are signed 13-bit, |n| < 2048).
+        let mut words = selective_words();
+        words.insert(SELECTIVE_HEADER, 0x1f50_0800);
+        assert!(selective_of(&words).is_none());
+        // Opt-in: the default path and a zero block keep the declared law.
+        let plain = path(&stock());
+        assert!(plain.selective_colour.is_none());
+        assert!(plain.is_declared());
+        assert!(!plain.describe().contains("selective colour"));
+        let off = path(&stock()).with_selective_colour(|_| 0);
+        assert!(off.selective_colour.is_none());
+        assert!(off.is_declared());
+        let on = path(&stock())
+            .with_selective_colour(|o| selective_words().get(&o).copied().unwrap_or(0));
+        assert!(on.selective_colour.is_some());
+        assert!(!on.is_declared());
+    }
+
+    /// The node law's reference vectors: the X100VI ordinary profile 12 through lib/color-chrome
+    /// law.py's integer model (the model `color_chrome.c` matches bit for bit, tests/qualify.py),
+    /// computed by `wsl/s46c_02_vectors.py` (`config(law, 1, 2, working=True)` + `tables` +
+    /// `apply`).
+    #[test]
+    fn selective_colour_matches_the_node_law_vectors() {
+        let selective = selective_of(&selective_words()).expect("the stage is on");
+        const VECTORS: [(i32, i32, i32, i32, i32, i32); 20] = [
+            (60, 70, 128, 128, 60, 70),
+            (60, 70, 129, 129, 60, 70),
+            (60, 70, 140, 128, 53, 63),
+            (60, 70, 128, 140, 58, 68),
+            (60, 70, 116, 140, 57, 67),
+            (60, 70, 140, 116, 46, 56),
+            (60, 70, 116, 116, 57, 67),
+            (20, 24, 150, 132, 10, 14),
+            (120, 130, 150, 132, 111, 121),
+            (200, 210, 150, 132, 195, 206),
+            (250, 255, 150, 132, 250, 255),
+            (30, 40, 132, 150, 24, 35),
+            (30, 40, 160, 140, 21, 31),
+            (30, 40, 200, 150, 5, 15),
+            (90, 100, 100, 160, 84, 95),
+            (90, 100, 160, 100, 55, 65),
+            (90, 100, 130, 155, 86, 96),
+            (5, 8, 150, 132, 0, 0),
+            (140, 150, 129, 130, 140, 150),
+            (140, 150, 130, 131, 140, 150),
+        ];
+        for (y0, y1, cb, cr, e0, e1) in VECTORS {
+            assert_eq!(
+                selective.pair(y0, y1, cb, cr),
+                (e0, e1),
+                "({y0}, {y1}, {cb}, {cr})"
+            );
+            // The single-pixel form takes the pixel's own chroma and leaves it unchanged.
+            assert_eq!(selective.apply([y0, cb, cr]), [e0, cb, cr]);
+        }
+        // The library's 128 x 128 map entries at a few chroma (law.py `tables`): the share A
+        // and the two families' drops; the gray bin and its neighbour (1, 1) drop nothing.
+        assert_eq!(selective.entry(128, 128), None);
+        assert_eq!(selective.entry(129, 129), None);
+        assert_eq!(selective.entry(150, 132), Some((11, [1, 18])));
+        assert_eq!(selective.entry(132, 150), Some((12, [12, 0])));
+        assert_eq!(selective.entry(200, 150), Some((29, [8, 42])));
+    }
+
+    /// The node law moves the luma only, never the chroma; it only ever lowers the luma; the
+    /// neutral chroma and the gray bin stay; a cleared enable leaves every pixel.
+    #[test]
+    fn selective_colour_moves_the_luma_only() {
+        let selective = selective_of(&selective_words()).expect("the stage is on");
+        let mut moved = 0;
+        for y in (0..=255).step_by(7) {
+            for cb in (0..=255).step_by(11) {
+                for cr in (0..=255).step_by(13) {
+                    let out = selective.apply([y, cb, cr]);
+                    assert_eq!((out[1], out[2]), (cb, cr), "chroma at ({y}, {cb}, {cr})");
+                    assert!(out[0] <= y, "luma rises at ({y}, {cb}, {cr}): {}", out[0]);
+                    if out[0] != y {
+                        moved += 1;
+                    }
+                }
+            }
+        }
+        assert!(moved > 0, "the law moved nothing");
+        // A neutral pair and the gray bin (128, 129) x (128, 129) are untouched; a bright pixel
+        // whose row functions are zero too.
+        for (y, cb, cr) in [
+            (40, 128, 128),
+            (40, 129, 129),
+            (255, 128, 128),
+            (255, 150, 132),
+            (0, 150, 132),
+        ] {
+            assert_eq!(selective.apply([y, cb, cr])[0], y, "({y}, {cb}, {cr})");
+        }
+        // Enable clear (through the struct itself): identity on the same sweep.
+        let mut disabled = selective.clone();
+        disabled.enable = false;
+        assert!(!disabled.enabled());
+        assert_eq!(disabled.apply([40, 200, 150]), [40, 200, 150]);
+        assert_eq!(disabled.pair(40, 90, 200, 150), (40, 90));
     }
 }
