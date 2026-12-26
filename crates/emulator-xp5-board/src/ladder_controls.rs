@@ -2271,7 +2271,6 @@ fn adc_sample(inputs: &ApplicationRunInputs, channel: u8) -> Result<u16, String>
 mod tests {
     use super::*;
 
-
     fn xt5() -> ResolvedConfiguration {
         ResolvedConfiguration::bundled("xt5-431").unwrap()
     }
