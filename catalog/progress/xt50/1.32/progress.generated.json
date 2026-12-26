@@ -2065,7 +2065,7 @@
         {
           "id": "sd-boot-v1-fujimod-boots-on-camera",
           "title": "SD boot v1: FujiMod boots from an SD card on a camera",
-          "result": "not-run"
+          "result": "pass"
         },
         {
           "id": "sd-boot-v2-fujimod-boots-on-camera",
@@ -2125,9 +2125,9 @@
           "id": "sd-boot-v1-fujimod-boots-on-camera",
           "label": "SD boot v1: FujiMod boots from an SD card on a camera",
           "stage": "sd-boot-v1-fujimod-boots-on-camera",
-          "result": "not-run",
-          "passed": 0,
-          "total": 0,
+          "result": "pass",
+          "passed": 1,
+          "total": 1,
           "milestone": true
         },
         {
