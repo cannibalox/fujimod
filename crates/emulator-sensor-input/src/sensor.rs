@@ -177,24 +177,22 @@ pub struct ImageRoutes {
 /// A RAW DMA channel that writes the still scene (opt-in, [`Sensor::with_still_channel`]).
 ///
 /// X-T5 4.31 RAW DMA unit 3 is channel 1 of the 0xff948000 block (setters 0x1351560, 0x1352834; unit 2 is
-/// channel 0). Its words, relative to the window:
-///
-/// * +0xc0 bit 0 enable, sampled at each frame start as for every channel. * +0xc4 = start << 16 | samples a
-/// line, +0xc8 = start << 16 | lines (0x1351560 writes u16 [+2] / [+6] in bits 15..0 and [+0] / [+4] in bits
-/// 30..16, counts at most 0x4000). The horizontal/vertical roles follow the X-T3 channel (+0x44 samples, +0x48
-/// lines); the start fields select the crop of the sensor frame, which a scene does not have, so they are kept
-/// but not applied. * +0xcc bits 2..0 / +0xd0: destination address bits 34..32 / 31..0. * +0xd4 bits 2..0 /
-/// +0xd8: line pitch in bytes (high / low; the high word must be 0). * +0xdc bits 18..16: format code 0..5
-/// (from the job config, 0x1352834); bits 15..0 a byte of the config, not decoded. The pitch selects the sample
-/// layout: from 1.5 up to (not including) 2 bytes a sample it is packed 12-bit lines, as on the live-view
-/// channels (two
-///   samples in three bytes, [`fujimod_emulator_imaging::xtrans::pack12_line`]), whatever the
-///   code; the log line names the code. Otherwise only the codes in `sixteen_bit_codes` are
-/// modelled, as 14-bit samples in 16-bit little-endian containers; the others refuse. X-T5 4.31 still capture
-/// programs code 5 with pitch 0x3d80 for 7776 samples (7872 x 2 bytes, an aligned 16-bit stride); after a MOVIE
-/// -> STILL mode switch it programs pitch 0x2d90 (11664 = 7776 x 1.5 bytes) for the same 7776 samples: packed
-/// 12-bit. * +0xe0 interrupt enable, +0xe4 status (write one to clear), INTID 163. The ISR 0x1350d94 handles
-/// bit 1 and bit 0 alike (both run the unit's frame callback).
+/// channel 0). Its words, relative to the window: +0xc0 bit 0 enable, sampled at each frame start as for
+/// every channel; +0xc4 = start << 16 | samples a line, +0xc8 = start << 16 | lines (0x1351560 writes u16
+/// [+2] / [+6] in bits 15..0 and [+0] / [+4] in bits 30..16, counts at most 0x4000). The horizontal/vertical
+/// roles follow the X-T3 channel (+0x44 samples, +0x48 lines); the start fields select the crop of the sensor
+/// frame, which a scene does not have, so they are kept but not applied. +0xcc bits 2..0 / +0xd0: destination
+/// address bits 34..32 / 31..0. +0xd4 bits 2..0 / +0xd8: line pitch in bytes (high / low; the high word must be
+/// 0). +0xdc bits 18..16: format code 0..5 (from the job config, 0x1352834); bits 15..0 a byte of the config,
+/// not decoded. The pitch selects the sample layout: from 1.5 up to (not including) 2 bytes a sample it is
+/// packed 12-bit lines, as on the live-view channels (two samples in three bytes,
+/// [`fujimod_emulator_imaging::xtrans::pack12_line`]), whatever the code; the log line names the code.
+/// Otherwise only the codes in `sixteen_bit_codes` are modelled, as 14-bit samples in 16-bit little-endian
+/// containers; the others refuse. X-T5 4.31 still capture programs code 5 with pitch 0x3d80 for 7776 samples
+/// (7872 x 2 bytes, an aligned 16-bit stride); after a MOVIE -> STILL mode switch it programs pitch 0x2d90
+/// (11664 = 7776 x 1.5 bytes) for the same 7776 samples: packed 12-bit. +0xe0 interrupt enable, +0xe4 status
+/// (write one to clear), INTID 163. The ISR 0x1350d94 handles bit 1 and bit 0 alike (both run the unit's
+/// frame callback).
 ///
 /// Arming. The channel stays enabled through live view (+0xc0 bit 0, 0x13514dc), so the enable alone does not
 /// mark the still frame. A capture programs the unit through 0x2c69fa4: 0x1352834 (call 0x2c6a068) writes
