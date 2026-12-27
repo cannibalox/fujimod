@@ -2825,7 +2825,8 @@ mod tests {
         {
             chunk.copy_from_slice(&11000u16.to_le_bytes());
         }
-        let raw = xtrans::Raw::new(&bytes, pitch, width, lines, (0, 0)).unwrap();
+        let raw =
+            xtrans::Raw::new(&bytes, pitch, width, lines, (0, 0), xtrans::Cfa::XTrans).unwrap();
         let linear = linear_levels_unclipped(&xtrans::Response::xt5(1.0));
         let field = Shading::quadratic(
             TEST_CALIBRATION.shading.unwrap(),
@@ -2897,7 +2898,8 @@ mod tests {
         {
             chunk.copy_from_slice(&11000u16.to_le_bytes());
         }
-        let raw = xtrans::Raw::new(&bytes, pitch, width, lines, (0, 0)).unwrap();
+        let raw =
+            xtrans::Raw::new(&bytes, pitch, width, lines, (0, 0), xtrans::Cfa::XTrans).unwrap();
         let linear = linear_levels_unclipped(&xtrans::Response::xt5(1.0));
         // A flat table of 1.0: the field is 1.0 everywhere, the stage's gain is E = 0.59.
         let field = Shading {
@@ -3019,7 +3021,8 @@ mod tests {
         for y in 0..lines {
             xtrans::mosaic_line(&flat, y, &mut bytes[y * pitch..y * pitch + 2 * width]);
         }
-        let raw = xtrans::Raw::new(&bytes, pitch, width, lines, (0, 0)).unwrap();
+        let raw =
+            xtrans::Raw::new(&bytes, pitch, width, lines, (0, 0), xtrans::Cfa::XTrans).unwrap();
         let levels = linear_levels(&xtrans::Response::NEUTRAL);
         let plain = path(&stock());
         let bilinear = plain.clone().with_bilinear();
@@ -3049,7 +3052,8 @@ mod tests {
         for y in 0..lines {
             xtrans::mosaic_line(&picture, y, &mut bytes[y * pitch..y * pitch + 2 * width]);
         }
-        let raw = xtrans::Raw::new(&bytes, pitch, width, lines, (0, 0)).unwrap();
+        let raw =
+            xtrans::Raw::new(&bytes, pitch, width, lines, (0, 0), xtrans::Cfa::XTrans).unwrap();
         let levels = linear_levels(&xtrans::Response::NEUTRAL);
         let plain = path(&stock());
         let bilinear = plain.clone().with_bilinear();
@@ -3174,7 +3178,8 @@ mod tests {
         for y in 0..lines {
             xtrans::mosaic_line(&picture, y, &mut bytes[y * pitch..y * pitch + 2 * width]);
         }
-        let raw = xtrans::Raw::new(&bytes, pitch, width, lines, (0, 0)).unwrap();
+        let raw =
+            xtrans::Raw::new(&bytes, pitch, width, lines, (0, 0), xtrans::Cfa::XTrans).unwrap();
         let levels = linear_levels(&xtrans::Response::NEUTRAL);
         let plain = path(&stock());
         let bilinear = plain.clone().with_bilinear();
@@ -3424,8 +3429,8 @@ mod tests {
         let words = group13_words();
         let get = |o: u64| words.get(&o).copied().unwrap_or(0);
         let group = Group13::from_words(get, PairLaw::Own).unwrap();
-        // Reference values from the offline numpy replica of the decoded law
-        // (`wsl/s45d_02_law_ref.py`); neutral grey stays neutral, the toe darkens.
+        // Reference values from an offline replica of the decoded law;
+        // neutral grey stays neutral, the toe darkens.
         let samples: [([i32; 3], [i32; 3], [i32; 3]); 7] = [
             ([128, 128, 128], [129, 128, 128], [56, 128, 128]),
             ([40, 128, 128], [35, 128, 128], [4, 128, 128]),
@@ -3504,7 +3509,8 @@ mod tests {
         for y in 0..lines {
             xtrans::mosaic_line(&picture, y, &mut bytes[y * pitch..y * pitch + 2 * width]);
         }
-        let raw = xtrans::Raw::new(&bytes, pitch, width, lines, (0, 0)).unwrap();
+        let raw =
+            xtrans::Raw::new(&bytes, pitch, width, lines, (0, 0), xtrans::Cfa::XTrans).unwrap();
         let levels = linear_levels(&xtrans::Response::NEUTRAL);
         let words = group13_words();
         let get = |o: u64| words.get(&o).copied().unwrap_or(0);
@@ -4004,9 +4010,7 @@ mod tests {
     }
 
     /// The node law's reference vectors: the X100VI ordinary profile 12 through lib/color-chrome
-    /// law.py's integer model (the model `color_chrome.c` matches bit for bit, tests/qualify.py),
-    /// computed by `wsl/s46c_02_vectors.py` (`config(law, 1, 2, working=True)` + `tables` +
-    /// `apply`).
+    /// law.py's integer model (the model `color_chrome.c` matches bit for bit, tests/qualify.py).
     #[test]
     fn selective_colour_matches_the_node_law_vectors() {
         let selective = selective_of(&selective_words()).expect("the stage is on");
